@@ -3,7 +3,7 @@
  * จุดเริ่มต้นของทุกหน้า: โหลดค่าตั้ง, ฐานข้อมูล, session, ความปลอดภัย
  */
 define('APP_ROOT', dirname(__DIR__));
-define('APP_VERSION', '2.1.0');
+define('APP_VERSION', '2.1.1');
 define('APP_NAME_DEFAULT', 'ระบบบริหารจัดการครุภัณฑ์');
 
 require_once __DIR__ . '/env.php';
