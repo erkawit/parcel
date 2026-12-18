@@ -81,7 +81,7 @@ cd parcel2
        'pgsql'  => ['url' => 'postgresql://USER:PASSWORD@ep-xxxx.aws.neon.tech/neondb?sslmode=require'],
    ];
    ```
-   หรือตั้ง environment variable `DATABASE_URL` และ `DB_DRIVER` แทน
+   หรือตั้ง environment variable / ไฟล์ `.env` (`DATABASE_URL` หรือ `POSTGRES_URL`, และ `DB_DRIVER`) แทน
 4. ย้ายข้อมูลจาก MySQL ไป Neon (สร้างตารางให้อัตโนมัติ ไม่แก้ข้อมูลต้นทาง)
 
    ```bat
@@ -89,7 +89,7 @@ cd parcel2
    :: หรือจากไฟล์สำรอง:  C:\xampp\php\php.exe tools\migrate_to_neon.php --from-dump=backup.sql
    :: ล้างข้อมูลใน Neon แล้วย้ายใหม่: เพิ่ม --force
    ```
-5. แก้ `config.local.php` เป็น `'driver' => 'pgsql'` แล้วใช้งานตามปกติ
+5. แก้ `config.local.php` เป็น `'driver' => 'pgsql'` (หรือลบบรรทัด driver ออก — ค่าเริ่มต้นคือ **อัตโนมัติ**: พบ Connection string ของ Neon = ใช้ Neon, ไม่พบ = ใช้ MySQL) แล้วใช้งานตามปกติ
 
 เริ่มระบบใหม่บน Neon โดยไม่ย้ายข้อมูล: ตั้ง `driver` เป็น `pgsql` ได้เลย ระบบจะสร้างตารางจาก `database/schema_pgsql.sql` และพาไปหน้าติดตั้ง
 
@@ -97,7 +97,7 @@ cd parcel2
 
 repo นี้มี `vercel.json` และ `api/index.php` (front controller, runtime `vercel-php`) พร้อมใช้งาน
 
-1. ที่ Vercel › Project › Settings › Environment Variables ตั้ง `DATABASE_URL` = Connection string ของ Neon (ถ้าเชื่อม Neon Integration ไว้ จะมีให้อัตโนมัติ)
+1. ที่ Vercel › Project › Settings › Environment Variables ต้องมี `DATABASE_URL` (หรือ `POSTGRES_URL`) = Connection string ของ Neon (ถ้าเชื่อม Neon Integration ไว้ จะมีให้อัตโนมัติ) — ถ้าไม่มี ระบบจะพยายามต่อ MySQL และขึ้นหน้า "เชื่อมต่อฐานข้อมูลไม่ได้ (MySQL)"
 2. Deploy — เมื่อรันบน Vercel ระบบจะ
    - ใช้ Neon อัตโนมัติ (`DB_DRIVER=pgsql` เมื่อพบ `DATABASE_URL`) และสร้างตารางให้ถ้ายังไม่มี
    - เก็บ session ในตาราง `app_sessions` (เพราะแต่ละคำขออาจรันคนละเครื่อง)

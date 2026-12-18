@@ -41,9 +41,9 @@ function upload_mime($path)
  */
 function upload_root()
 {
-    $env = getenv('UPLOAD_DIR');
+    $env = env_val('UPLOAD_DIR');
     if ($env) return rtrim($env, '/\\');
-    if (getenv('VERCEL')) return rtrim(sys_get_temp_dir(), '/\\') . '/parcel2';
+    if (env_val('VERCEL')) return rtrim(sys_get_temp_dir(), '/\\') . '/parcel2';
     return APP_ROOT;
 }
 

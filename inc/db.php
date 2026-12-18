@@ -9,8 +9,21 @@ define('SCHEMA_VERSION', 2);
 /** 'mysql' หรือ 'pgsql' */
 function db_driver()
 {
-    $d = getenv('DB_DRIVER') ?: ((getenv('VERCEL') && getenv('DATABASE_URL')) ? 'pgsql' : ($GLOBALS['config']['driver'] ?? 'mysql'));
+    static $d = null;
+    if ($d === null) {
+        // ลำดับ: env DB_DRIVER → ค่า driver ใน config → อัตโนมัติ (มี DATABASE_URL/POSTGRES_URL หรือ url ของ Neon = pgsql, ไม่มี = mysql)
+        $d = (string) (env_val('DB_DRIVER') ?: ($GLOBALS['config']['driver'] ?? ''));
+        if ($d === '' || $d === 'auto') {
+            $d = (pg_url() !== '' || !empty($GLOBALS['config']['pgsql']['host'])) ? 'pgsql' : 'mysql';
+        }
+    }
     return in_array($d, ['pgsql', 'postgres', 'neon'], true) ? 'pgsql' : 'mysql';
+}
+
+/** Connection string ของ Neon จาก env หรือ config */
+function pg_url()
+{
+    return (string) (env_val('DATABASE_URL') ?: env_val('POSTGRES_URL') ?: ($GLOBALS['config']['pgsql']['url'] ?? ''));
 }
 
 function is_pg()
@@ -74,7 +87,7 @@ function db_connect($driver, array $c)
         if (!extension_loaded('pdo_pgsql')) {
             throw new RuntimeException('PHP ยังไม่ได้เปิด extension pdo_pgsql (แก้ php.ini: เอาเครื่องหมาย ; หน้า extension=pdo_pgsql ออก แล้วเปิด Apache ใหม่)');
         }
-        $url = getenv('DATABASE_URL') ?: ($c['url'] ?? '');
+        $url = pg_url();
         if ($url !== '') {
             $u = parse_url($url);
             parse_str($u['query'] ?? '', $qs);
@@ -110,9 +123,19 @@ function db()
     } catch (Throwable $e) {
         error_log('[parcel2] DB connect failed: ' . $e->getMessage());
         http_response_code(503);
-        $hint = is_pg()
-            ? 'กรุณาตรวจสอบค่า Neon (pgsql) ในไฟล์ <code>config.php</code> การเชื่อมต่ออินเทอร์เน็ต และว่า PHP เปิด extension <code>pdo_pgsql</code> แล้ว'
-            : 'กรุณาตรวจสอบว่าเปิด MySQL ใน XAMPP แล้ว และค่าในไฟล์ <code>config.php</code> ถูกต้อง';
+        if (env_val('VERCEL')) {
+            $hint = is_pg()
+                ? 'เชื่อมต่อ Neon ไม่สำเร็จ กรุณาตรวจสอบค่า <code>DATABASE_URL</code> ใน Vercel › Settings › Environment Variables แล้ว Redeploy'
+                : 'ไม่พบค่า <code>DATABASE_URL</code> บน Vercel กรุณาตั้งค่า Connection string ของ Neon ใน Vercel › Settings › Environment Variables แล้ว Redeploy';
+        } else {
+            $hint = is_pg()
+                ? 'กรุณาตรวจสอบค่า Neon (<code>DATABASE_URL</code> หรือ pgsql url ใน <code>config.local.php</code>) การเชื่อมต่ออินเทอร์เน็ต และว่า PHP เปิด extension <code>pdo_pgsql</code> แล้ว'
+                : 'กรุณาตรวจสอบว่าเปิด MySQL ใน XAMPP แล้ว ฐานข้อมูล <code>' . e($cfg['db']['name'] ?? '') . '</code> มีอยู่จริง และค่าใน <code>config.php</code> / <code>config.local.php</code> ถูกต้อง';
+        }
+        // แสดงเฉพาะรหัสข้อผิดพลาด (ไม่มีรหัสผ่าน) เพื่อช่วยหาสาเหตุ
+        $code = preg_match('/SQLSTATE\[[^\]]+\](?: \[\d+\])?/', $e->getMessage(), $mm) ? $mm[0] : get_class($e);
+        if ($e instanceof RuntimeException && strpos($e->getMessage(), 'pdo_pgsql') !== false) $hint = e($e->getMessage());
+        $hint .= '<br><small style="color:#64748b">รหัส: ' . e($code) . '</small>';
         echo '<!DOCTYPE html><html lang="th"><head><meta charset="UTF-8"><title>เชื่อมต่อฐานข้อมูลไม่ได้</title></head>'
             . '<body style="font-family:Tahoma,sans-serif;background:#f5f7fa;display:grid;place-items:center;min-height:100vh;margin:0">'
             . '<div style="background:#fff;border:1px solid #dbe2ec;border-top:3px solid #b8963e;border-radius:8px;padding:24px 28px;max-width:520px">'

@@ -18,6 +18,7 @@ if (PHP_SAPI !== 'cli') {
 }
 
 define('APP_ROOT', dirname(__DIR__));
+require_once APP_ROOT . '/inc/env.php';
 $GLOBALS['config'] = require APP_ROOT . '/config.php';
 // ค่าเฉพาะเครื่อง/รหัสผ่านจริง ให้ใส่ใน config.local.php (ไม่ถูกนำขึ้น git)
 if (is_file(APP_ROOT . '/config.local.php')) {

@@ -15,7 +15,7 @@ function base_path()
     static $base = null;
     if ($base !== null) return $base;
 
-    if (getenv('VERCEL')) return $base = ''; // Vercel: ระบบอยู่ที่รากโดเมน
+    if (env_val('VERCEL')) return $base = ''; // Vercel: ระบบอยู่ที่รากโดเมน
     $cfg = trim((string) ($GLOBALS['config']['base_url'] ?? ''));
     if ($cfg !== '') {
         return $base = rtrim($cfg, '/');
@@ -131,8 +131,8 @@ function start_secure_session()
 /** เก็บ session ในฐานข้อมูล (จำเป็นบน Vercel ที่แต่ละคำขออาจรันคนละเครื่อง) */
 function session_uses_db()
 {
-    $h = getenv('SESSION_HANDLER') ?: ($GLOBALS['config']['session_handler'] ?? '');
-    if ($h === '') $h = getenv('VERCEL') ? 'db' : 'file';
+    $h = env_val('SESSION_HANDLER') ?: ($GLOBALS['config']['session_handler'] ?? '');
+    if ($h === '') $h = env_val('VERCEL') ? 'db' : 'file';
     return $h === 'db';
 }
 

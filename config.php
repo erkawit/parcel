@@ -8,7 +8,8 @@
 return [
     // เลือกฐานข้อมูล: 'mysql' = MySQL/MariaDB บน XAMPP, 'pgsql' = Neon (PostgreSQL)
     // (ตั้งผ่าน environment variable DB_DRIVER ได้เช่นกัน)
-    'driver' => 'mysql',
+    // ว่าง = อัตโนมัติ (มี DATABASE_URL หรือ url ของ Neon → ใช้ Neon, ไม่มี → ใช้ MySQL)
+    'driver' => '',
 
     // ฐานข้อมูล MySQL (XAMPP) — ใช้ฐานข้อมูลเดิมของระบบ parcel
     'db' => [
