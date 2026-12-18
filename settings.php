@@ -168,6 +168,7 @@ page_header('ตั้งค่าระบบ', 'settings');
         <dt>ฐานข้อมูล</dt><dd><?= is_pg() ? 'Neon / PostgreSQL' : 'MySQL / MariaDB' ?></dd>
         <dt>สร้างเอกสาร Word</dt><dd><?= is_file(APP_ROOT . '/vendor/autoload.php') ? badge('พร้อมใช้งาน', 'b-ok') : badge('ยังไม่ติดตั้ง (คัดลอกโฟลเดอร์ vendor)', 'b-bad') ?></dd>
         <dt>ย่อรูปภาพ (GD)</dt><dd><?= function_exists('imagecreatefromstring') ? badge('พร้อมใช้งาน', 'b-ok') : badge('ไม่มี — รูปจะถูกเก็บตามต้นฉบับ', 'b-warn') ?></dd>
+        <?php if (is_pg()): ?><dt>นำเข้าข้อมูล</dt><dd><a class="btn btn-sm" href="<?= e(url('import_sql.php')) ?>"><?= icon('upload') ?> นำเข้าจากไฟล์ SQL (MySQL)</a></dd><?php endif; ?>
         <dt>หมดเวลาใช้งาน</dt><dd><?= (int) $GLOBALS['config']['session_idle_minutes'] ?> นาที (แก้ได้ที่ config.php)</dd>
     </dl>
 </div>

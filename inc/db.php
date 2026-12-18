@@ -4,7 +4,7 @@
  * + ปรับโครงสร้างตารางที่จำเป็น (เพิ่มเท่านั้น ไม่ลบข้อมูลเดิม)
  */
 
-define('SCHEMA_VERSION', 2);
+define('SCHEMA_VERSION', 3);
 
 /** 'mysql' หรือ 'pgsql' */
 function db_driver()
@@ -126,11 +126,12 @@ function db_connect($driver, array $c)
         }
         $dsn = sprintf('pgsql:host=%s;port=%d;dbname=%s;sslmode=%s', $c['host'], (int) ($c['port'] ?? 5432), $c['name'], $c['sslmode'] ?? 'require');
         // Neon: ระบุ endpoint ให้ libpq รุ่นเก่าที่ไม่รองรับ SNI
+        $pgopt = '-c TimeZone=Asia/Bangkok';
         if (!empty($c['host']) && preg_match('/^(ep-[a-z0-9-]+?)(-pooler)?\./', $c['host'], $m)) {
-            $dsn .= ";options='endpoint=" . $m[1] . "'";
+            $pgopt = 'endpoint=' . $m[1] . ' ' . $pgopt;
         }
+        $dsn .= ";options='" . $pgopt . "'";
         $pdo = new AppPDO($dsn, $c['user'], $c['pass'], $opts);
-        $pdo->exec("SET TIME ZONE 'Asia/Bangkok'");
         return $pdo;
     }
     $dsn = sprintf('mysql:host=%s;port=%d;dbname=%s;charset=utf8mb4', $c['host'], (int) ($c['port'] ?? 3306), $c['name']);
@@ -242,6 +243,7 @@ function run_migrations_pg(PDO $pdo)
             }
         }
     }
+    $pdo->exec('CREATE TABLE IF NOT EXISTS app_sessions (id VARCHAR(128) PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL)');
     $pdo->exec("INSERT INTO system_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING");
     $pdo->exec("INSERT INTO app_meta (k, v) VALUES ('schema_version', '" . SCHEMA_VERSION . "') ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v");
 }
@@ -262,6 +264,7 @@ function run_migrations_mysql(PDO $pdo)
         }
     };
 
+    $safe("CREATE TABLE IF NOT EXISTS app_sessions (id VARCHAR(128) NOT NULL PRIMARY KEY, data MEDIUMTEXT NOT NULL, updated_at INT NOT NULL, KEY idx_updated (updated_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
     $safe("CREATE TABLE IF NOT EXISTS app_meta (
         k VARCHAR(50) NOT NULL PRIMARY KEY,
         v TEXT NULL
