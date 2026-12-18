@@ -1,166 +1,161 @@
-# 🏢 ระบบบริหารจัดการจัดซื้อจัดจ้างและตรวจสอบครุภัณฑ์สำนักงาน (Office Procurement and Auditing Management System. GPAMS)
+<p align="center"><img src="assets/img/logo.png" width="140" alt="logo"></p>
 
-เอกสารฉบับนี้ระบุข้อกำหนดทางเทคนิค (Technical Requirements) และการออกแบบส่วนติดต่อผู้ใช้ (UI Design) สำหรับระบบบริหารจัดการครุภัณฑ์ โดยเน้นความทันสมัย รองรับการใช้งานผ่านมือถือ และกระบวนการตรวจสอบครุภัณฑ์ประจำปีที่ยืดหยุ่น
+<h1 align="center">ระบบบริหารจัดการครุภัณฑ์และจัดซื้อจัดจ้าง</h1>
+<p align="center">Asset &amp; Procurement Management System · ศาลจังหวัดอุดรธานี · เวอร์ชัน 2.1.0</p>
 
----
+ระบบงานพัสดุบนเว็บ (PHP) ครอบคลุมทะเบียนครุภัณฑ์ แจ้งซ่อม/ขอซื้อ โอนย้าย ตรวจสอบพัสดุประจำปี คณะกรรมการ และจัดซื้อจัดจ้างวิธีเฉพาะเจาะจง พร้อมส่งออกหนังสือและบันทึกข้อความเป็นไฟล์ Word ตามระเบียบงานสารบรรณ ใช้ได้ทั้ง **MySQL/MariaDB (XAMPP)** และ **Neon (PostgreSQL บนคลาวด์)**
 
-## 🎨 1. Design System & UI/UX (TailwindCSS)
-
-การออกแบบยึดหลัก **Corporate Professional & High Contrast**
-
-### 1.1 Color Palette (โทนสีหลัก)
-
-- **Primary (Background/Header):** `bg-blue-900` (น้ำเงินเข้ม - Official Tone)
-- **Secondary (Background/Card):** `bg-white` (ขาวสะอาด)
-- **Accent (Buttons/Borders/Active States):** `border-yellow-600`, `text-yellow-500`, `bg-yellow-600` (เหลืองเข้ม - ตัดเส้นให้โดดเด่น)
-- **Text:** `text-gray-800` (เนื้อหาทั่วไป), `text-white` (บนพื้นหลังน้ำเงิน)
-
-### 1.2 Interactive Elements (SweetAlert2 Customization)
-
-ปรับแต่ง SweetAlert ให้เข้ากับ Theme ของระบบ
-
-- **Confirm Button:** สีน้ำเงินเข้ม (`#1e3a8a`)
-- **Cancel Button:** สีเทา หรือ สีแดงเลือดหมู
-- **Icons:** ใช้สีเหลืองเข้มสำหรับ Warning/Info
-
-### 1.3 UI Components Example
-
-> **Buttons:** ปุ่ม Action หลักต้องเป็นสีน้ำเงินเข้ม ขอบมน ตัดเส้นล่างด้วยสีเหลืองเข้ม (`border-b-4 border-yellow-700`) เมื่อ Hover จะยุบลงเล็กน้อย
-> **Cards:** พื้นขาว เงาบาง (`shadow-md`) มีแถบสีน้ำเงินเข้มคาดหัว หรือเส้นขอบซ้ายสีเหลืองเข้มหนาๆ
+📘 **คู่มือการใช้งาน:** [PDF](assets/manual/manual.pdf) · [Word](assets/manual/manual.docx) · หรือเมนู "คู่มือการใช้งาน" ในระบบ
 
 ---
 
-## 🔐 2. Authentication & Authorization
+## ความสามารถหลัก
 
-ระบบต้องมีการยืนยันตัวตนก่อนเข้าใช้งาน (Login)
+| โมดูล | รายละเอียด |
+|---|---|
+| ทะเบียนครุภัณฑ์ | เพิ่ม/แก้ไข รูปภาพ ผู้ถือครอง ที่ตั้ง ประวัติ ค้นหา/กรอง นำเข้า-ส่งออก CSV (Excel) |
+| แจ้งซ่อม / ขอซื้อ | ส่งคำขอ ออกบันทึกข้อความ (Word) ปรับสถานะ แนบรูปผลงาน หน้าติดตามสถานะสาธารณะ |
+| โอนย้ายครุภัณฑ์ | โอนให้ผู้ใช้อื่น (ผู้รับกดยืนยัน) คืนพัสดุ/ย้ายที่ตั้ง ส่งซ่อม พร้อมขั้นตอนอนุมัติ |
+| ตรวจสอบพัสดุประจำปี | สร้างโครงการ นำเข้าครุภัณฑ์ แบ่งกลุ่มกรรมการตามที่ตั้ง บันทึกผลพร้อมรูปบนมือถือ ส่งรายงาน PDF ส่งออก CSV |
+| คณะกรรมการ | คำสั่งแต่งตั้ง (PDF) ตำแหน่งกรรมการ รายงานการประชุม |
+| จัดซื้อจัดจ้าง | ขออนุมัติซ่อม (จ้าง) / ขอซื้อ (เครดิต) / ขอซื้อ (เงินสด) พร้อมชุดเอกสาร Word ครบทุกขั้นตอน |
+| แจ้งเตือน | ในระบบ (กระดิ่ง) และ Telegram ตามประเภทที่ผู้ใช้เลือก |
+| ผู้ดูแลระบบ | ผู้ใช้/สิทธิ์ ตั้งค่าหน่วยงานและเอกสารราชการ โลโก้ Telegram ประวัติการใช้งาน |
 
-### User Roles (ระดับสิทธิ์)
+### ชุดเอกสาร Word งานจัดซื้อจัดจ้าง
 
-1.  **Administrator (ผู้ดูแลระบบ)**
-    - จัดการได้ทุกส่วนของระบบ (Full Access)
-    - จัดการรายชื่อผู้ใช้งาน (User Management)
-    - ตั้งค่าระบบหลัก (System Settings)
-2.  **Supply Officer (เจ้าหน้าที่พัสดุ)**
-    - จัดการข้อมูลครุภัณฑ์ (เพิ่ม/ลบ/แก้ไข)
-    - **สร้างคำสั่งแต่งตั้งคณะกรรมการตรวจสอบครุภัณฑ์**
-    - อนุมัติ/จัดการการโอนย้ายครุภัณฑ์
-    - _ข้อจำกัด:_ ไม่สามารถจัดการ User หรือ System Config ได้
-3.  **General User (ผู้ใช้งานทั่วไป)**
-    - ดูรายการครุภัณฑ์ที่ตนเองถือครอง
-    - ยื่นคำขอโอน/คืนครุภัณฑ์
-    - ดูประวัติการได้รับแต่งตั้งเป็นกรรมการ
-    - ดำเนินการตรวจสอบครุภัณฑ์ (หากได้รับแต่งตั้ง)
+จัดรูปแบบตามระเบียบสำนักนายกรัฐมนตรีว่าด้วยงานสารบรรณ (A4, TH SarabunIT๙ 16 pt, ครุฑบันทึกข้อความ 1.5 ซม. / หนังสือภายนอกและประกาศ 3 ซม., เลขหน้า "- ๒ -") และอ้างอิง พ.ร.บ.การจัดซื้อจัดจ้างฯ พ.ศ. 2560 / ระเบียบกระทรวงการคลังฯ พ.ศ. 2560 โดยปรับถ้อยคำตามวงเงิน (ไม่เกิน 1 แสน / ไม่เกิน 5 แสนบาท) อัตโนมัติ
 
----
+| # | เอกสาร | ซ่อม/เครดิต | เงินสด |
+|---|---|:-:|:-:|
+| 1 | บันทึกข้อความ รายงานขอซื้อ/ขอจ้าง (ระเบียบฯ ข้อ 22) | ✓ | ✓ |
+| 2 | ตารางแสดงวงเงินงบประมาณและราคากลาง | ✓ | |
+| 3 | รายละเอียดคุณลักษณะเฉพาะ / ขอบเขตงาน (TOR) | ✓ | ✓ |
+| 4 | หนังสือภายนอก ขอเชิญเสนอราคา | ✓ | |
+| 5 | บันทึกข้อความ รายงานผลการพิจารณาและขออนุมัติสั่งซื้อ/จ้าง (ข้อ 79) | ✓ | |
+| 6 | ประกาศผู้ชนะการเสนอราคา (มาตรา 66) | ✓ | |
+| 7 | ใบสั่งซื้อ / ใบสั่งจ้าง | ✓ | |
+| 8 | บันทึกข้อความ รายงานผลการตรวจรับพัสดุ (ข้อ 175) | ✓ | |
+| 9 | ใบตรวจรับพัสดุ | ✓ | |
+| 10 | บันทึกข้อความ ขออนุมัติเบิกจ่าย | ✓ | |
+| — | รายงานผลการจัดซื้อและขอเบิกคืนเงินทดรองราชการ | | ✓ |
 
-## 🛠 3. External Libraries Requirement
-
-- **CSS Framework:** TailwindCSS v3.x
-- **Alert/Modal:** SweetAlert2 (Must styled to Blue/Yellow theme)
-- **Date/Time:** Flatpickr หรือ Bootstrap Datepicker (ต้อง Config `locale: 'th'` แสดงปี พ.ศ. และเดือนภาษาไทย)
-- **PDF Viewer:** PDF.js หรือ Iframe ภายใน SweetAlert Modal
-- **Icons:** FontAwesome หรือ Heroicons
-
----
-
-## 📱 4. Functional Modules (รายละเอียดฟังก์ชัน)
-
-### 4.1 Dashboard & Sidebar
-
-- **Sidebar:** สีน้ำเงินเข้ม (`bg-blue-900`) เมนู Active มีแถบสีเหลืองด้านซ้าย (`border-l-4 border-yellow-500`)
-- **Dashboard:** แสดงสรุปจำนวนครุภัณฑ์, รายการรอดำเนินการ, กราฟสถานะครุภัณฑ์
-
-### 4.2 Asset Transfer System (ระบบโอนย้าย)
-
-- **User Flow:**
-  1.  ผู้ใช้เลือกรายการครุภัณฑ์ของตนเอง -> กดปุ่ม "โอนย้าย"
-  2.  เลือกปลายทาง:
-      - โอนให้ผู้ใช้งานอื่น (ระบุชื่อ)
-      - ส่งคืนเจ้าหน้าที่พัสดุ
-      - ส่งให้เจ้าหน้าที่ IT (แจ้งซ่อม/ตรวจสอบ)
-  3.  **SweetAlert Confirmation:** เด้งถามยืนยัน "คุณต้องการส่งคำขอโอนย้ายใช่หรือไม่?"
-  4.  ระบบแจ้งเตือนไปยังผู้รับปลายทาง
-
-### 4.3 Annual Inspection Committee Setup (ตั้งคณะกรรมการ - โดยเจ้าหน้าที่พัสดุ)
-
-- **Form Input:**
-  - เลือกปีงบประมาณ (Datepicker - Year only - Thai)
-  - อัปโหลดไฟล์คำสั่ง (PDF)
-  - **Dynamic Form:** เพิ่มรายชื่อกรรมการ
-    - ระบุ: ประธานกรรมการ (1 ท่าน)
-    - ระบุ: กรรมการ (หลายท่าน)
-    - ระบุ: เลขานุการ
-- **Action:** เมื่อบันทึก -> ระบบส่ง Notification ไปยังผู้มีรายชื่อทุกคน
-
-### 4.4 User Profile & History (ส่วนผู้ใช้งาน)
-
-- **Tab "ประวัติคณะกรรมการ":**
-  - แสดงรายการคำสั่งที่ตนเองมีชื่ออยู่
-  - **Button [ดูคำสั่ง]:** คลิกแล้วเรียก **SweetAlert** ขึ้นมา แสดง Preview PDF ไฟล์คำสั่งแต่งตั้งทันที (ไม่ต้องดาวน์โหลดก่อน)
-
-### 4.5 Asset Inspection Process (ระบบตรวจสอบครุภัณฑ์) - _Highlight Feature_
-
-**Workflow:**
-
-1.  **เจ้าหน้าที่พัสดุ:** สร้างโครงการตรวจสอบประจำปี -> Import ข้อมูลครุภัณฑ์ที่ต้องตรวจ
-2.  **ประธานกรรมการ (Chairman):** เข้าสู่หน้า "จัดการการตรวจสอบ" (Mobile Responsive)
-    - _Manage Scope:_ สร้าง "กลุ่มการตรวจสอบ" (เช่น กลุ่มตึก A, กลุ่มชั้น 2)
-    - _Assign Members:_ ลากชื่อกรรมการเข้ากลุ่ม
-    - _Assign Assets:_ เลือกรายการครุภัณฑ์ (Select All / Filter) แล้วสั่งจ่ายเข้ากลุ่ม หรือ จ่ายให้กรรมการรายบุคคล
-3.  **กรรมการ (Committee Member):**
-    - เปิดผ่านมือถือ -> เห็นรายการที่ได้รับมอบหมาย
-    - **Action:** สแกน QR Code หรือ ค้นหา -> อัปเดตสถานะ (ปกติ / ชำรุด / สูญหาย) -> แนบรูปภาพ (ถ้าชำรุด)
-    - **Interactive:** ปุ่ม Save เป็นสีน้ำเงินเข้ม, ปุ่ม Cancel เป็นสีเหลือง (Inactive/Back)
-4.  **Finish:** เมื่อตรวจครบ ประธานกด "สรุปผลการตรวจสอบ"
+ดาวน์โหลดได้ทั้งชุด (ไฟล์เดียว แต่ละฉบับขึ้นหน้าใหม่) หรือรายฉบับ จากหน้ารายละเอียดรายการจัดซื้อจัดจ้าง ค่าส่วนราชการ ผู้มีอำนาจอนุมัติ ข้อความมอบอำนาจ ที่อยู่ ฟอนต์ ฯลฯ ตั้งได้ที่ **ตั้งค่าระบบ › ค่าตั้งเอกสารราชการ**
 
 ---
 
-## 🖥 5. Screen Mockup Specifications
+## ความต้องการของระบบ
 
-### 5.1 Login Screen
+- PHP 7.4 ขึ้นไป พร้อม extension: `pdo_mysql` หรือ `pdo_pgsql`, `gd`, `zip`, `mbstring`, `fileinfo`
+- MySQL 5.7+ / MariaDB 10.4+ **หรือ** Neon (PostgreSQL 14+)
+- ไลบรารี [PHPWord](https://github.com/PHPOffice/PHPWord) ^1.1 (รวมไว้ในโฟลเดอร์ `vendor/` แล้ว — ไม่ใช้ composer.json เพื่อให้ Vercel ไม่ต้องรัน composer)
+- Apache ที่อ่าน `.htaccess` ได้ (XAMPP ค่าเริ่มต้นใช้ได้)
 
-- **Background:** สีน้ำเงินเข้ม มี Pattern ลายเส้นจางๆ
-- **Card:** สีขาว ลอยเด่นตรงกลาง ขอบบนสีเหลืองเข้ม
-- **Inputs:** Border สีเทาอ่อน เมื่อ Focus เปลี่ยนเป็นสีน้ำเงินเข้ม
+## การติดตั้ง (Windows + XAMPP)
 
-### 5.2 Committee Appointment History (หน้าประวัติคณะกรรมการ)
+```bat
+cd C:\xampp\htdocs
+git clone https://github.com/erkawit/parcel.git parcel2
+cd parcel2
+```
 
-- **Table/List:**
-  - Header: สีน้ำเงินเข้ม ตัวหนังสือขาว
-  - Row: สีขาวสลับเทาจางๆ
-- **Action Column:** ปุ่ม "ดูคำสั่ง (PDF)" สีเหลืองเข้ม Text ขาว (`bg-yellow-600 hover:bg-yellow-700`)
-- **SweetAlert PDF Preview Logic:**
-  ```javascript
-  Swal.fire({
-    title: "<strong>คำสั่งแต่งตั้งคณะกรรมการ</strong>",
-    html: '<iframe src="path/to/file.pdf" width="100%" height="500px"></iframe>',
-    showCloseButton: true,
-    focusConfirm: false,
-    confirmButtonText: "ปิดหน้าต่าง",
-    confirmButtonColor: "#1e3a8a", // Blue-900
-    width: "800px",
-  });
-  ```
+1. ไลบรารีสร้างเอกสาร Word (`vendor/` — PHPWord 1.1) มาพร้อมใน repo แล้ว ถ้ามีระบบเดิม `C:\xampp\htdocs\parcel` และต้องการใช้ไฟล์อัปโหลดเดิม ให้ดับเบิลคลิก `setup_windows.bat`
+2. **ตั้งค่าฐานข้อมูล** — ค่าเริ่มต้นใน `config.php` ใช้ MySQL `asset_management_db` (root, ไม่มีรหัสผ่าน) หากเครื่องต่างจากนี้ ให้คัดลอก `config.local.sample.php` เป็น `config.local.php` แล้วแก้เฉพาะค่าที่ต่าง
+3. เปิด XAMPP (Apache + MySQL) แล้วไปที่ `http://localhost/parcel2/`
+   - ใช้ฐานข้อมูลเดิม: ระบบปรับโครงสร้างตาราง (เพิ่มคอลัมน์/ตารางใหม่) ให้อัตโนมัติ ข้อมูลเดิมไม่ถูกลบ
+   - ฐานข้อมูลว่าง: ระบบพาไปหน้า **ติดตั้งระบบครั้งแรก** เพื่อสร้างผู้ดูแลระบบคนแรก
+4. เข้าเมนู **ตั้งค่าระบบ** กรอกข้อมูลหน่วยงาน โลโก้ และค่าตั้งเอกสารราชการ
 
-### 5.3 Inspection Interface (Mobile View)
+> ไฟล์รูปภาพ/เอกสารที่อัปโหลดไว้ในระบบเดิม (`../parcel/uploads`) เปิดดูได้ทันทีโดยไม่ต้องย้าย
 
-- **Layout:** Card Layout (1 Card = 1 ครุภัณฑ์)
-- **Status Buttons:**
-  - [ปกติ] -> สีเขียว
-  - [ชำรุด] -> สีส้ม
-  - [เสื่อมสภาพ] -> สีแดง
-  - [ไม่พบ] -> สีเทา
-- **Navigation:** Sticky Bottom Bar สีน้ำเงินเข้ม เมนูสีขาว Active สีเหลือง
+## การใช้ฐานข้อมูล Neon
 
----
+1. สร้างโปรเจกต์ที่ [neon.tech](https://neon.tech) แล้วคัดลอก **Connection string**
+2. เปิด `C:\xampp\php\php.ini` เอา `;` หน้า `extension=pdo_pgsql` และ `extension=pgsql` ออก แล้ว Restart Apache
+3. สร้าง `config.local.php` (ห้ามใส่รหัสผ่านใน `config.php` เพราะไฟล์นั้นอยู่ใน git)
 
-## ✅ 6. Development Checklist
+   ```php
+   <?php
+   return [
+       'driver' => 'mysql', // ยังคงเป็น mysql ระหว่างย้ายข้อมูล
+       'pgsql'  => ['url' => 'postgresql://USER:PASSWORD@ep-xxxx.aws.neon.tech/neondb?sslmode=require'],
+   ];
+   ```
+   หรือตั้ง environment variable `DATABASE_URL` และ `DB_DRIVER` แทน
+4. ย้ายข้อมูลจาก MySQL ไป Neon (สร้างตารางให้อัตโนมัติ ไม่แก้ข้อมูลต้นทาง)
 
-- [ ] Setup TailwindCSS Config (Primary: Blue-900, Accent: Yellow-600)
-- [ ] Implement Auth Guard & Role Middleware
-- [ ] Create Database Schema (Users, Assets, Committees, Inspections)
-- [ ] Integrate Flatpickr (Thai Locale)
-- [ ] Build "Committee Setup" Form with PDF Upload
-- [ ] Implement "Drag & Drop" or "Multi-select" for Chairman assignment logic
-- [ ] Test Mobile Responsiveness on Inspection Page
-- [ ] Verify SweetAlert2 theme consistency across all modules
+   ```bat
+   C:\xampp\php\php.exe tools\migrate_to_neon.php
+   :: หรือจากไฟล์สำรอง:  C:\xampp\php\php.exe tools\migrate_to_neon.php --from-dump=backup.sql
+   :: ล้างข้อมูลใน Neon แล้วย้ายใหม่: เพิ่ม --force
+   ```
+5. แก้ `config.local.php` เป็น `'driver' => 'pgsql'` แล้วใช้งานตามปกติ
+
+เริ่มระบบใหม่บน Neon โดยไม่ย้ายข้อมูล: ตั้ง `driver` เป็น `pgsql` ได้เลย ระบบจะสร้างตารางจาก `database/schema_pgsql.sql` และพาไปหน้าติดตั้ง
+
+## การ Deploy บน Vercel + Neon
+
+repo นี้มี `vercel.json` และ `api/index.php` (front controller, runtime `vercel-php`) พร้อมใช้งาน
+
+1. ที่ Vercel › Project › Settings › Environment Variables ตั้ง `DATABASE_URL` = Connection string ของ Neon (ถ้าเชื่อม Neon Integration ไว้ จะมีให้อัตโนมัติ)
+2. Deploy — เมื่อรันบน Vercel ระบบจะ
+   - ใช้ Neon อัตโนมัติ (`DB_DRIVER=pgsql` เมื่อพบ `DATABASE_URL`) และสร้างตารางให้ถ้ายังไม่มี
+   - เก็บ session ในตาราง `app_sessions` (เพราะแต่ละคำขออาจรันคนละเครื่อง)
+   - ปิดการเข้าถึง `inc/`, `tools/`, `database/`, `config*.php` ผ่าน front controller
+3. ⚠️ ไฟล์ระบบของ Vercel อ่านอย่างเดียว ไฟล์ที่อัปโหลด (รูปครุภัณฑ์, PDF คำสั่ง/รายงาน) จะเก็บใน `/tmp` ชั่วคราวและ **หายไปเมื่อ function เริ่มใหม่** — หากต้องใช้งานอัปโหลดจริง แนะนำใช้งานบน XAMPP/เซิร์ฟเวอร์ภายในที่เชื่อม Neon เดียวกัน (ข้อมูลในฐานข้อมูลใช้ร่วมกันได้)
+
+ตัวแปรเพิ่มเติม: `SESSION_HANDLER` (`db`/`file`), `UPLOAD_DIR` (โฟลเดอร์เก็บไฟล์อัปโหลด)
+
+## ความปลอดภัย
+
+| มาตรการ | รายละเอียด |
+|---|---|
+| SQL Injection | Prepared statements ทุกคำสั่ง |
+| XSS | Escape ทุกจุดแสดงผล + Content-Security-Policy (`script-src 'self'` ไม่มี inline script) |
+| CSRF | Token ทุกฟอร์ม POST และ AJAX |
+| Session | cookie HttpOnly / SameSite, regenerate เมื่อเข้าสู่ระบบ, ผูกเบราว์เซอร์, หมดอายุเมื่อไม่ใช้งาน 30 นาที |
+| Brute force | ผิด 5 ครั้ง ล็อก 15 นาที (ต่อชื่อผู้ใช้และ IP) |
+| รหัสผ่าน | `password_hash` (bcrypt) อย่างน้อย 8 ตัว มีตัวอักษรและตัวเลข |
+| ไฟล์อัปโหลด | ตรวจชนิดจากเนื้อไฟล์, re-encode รูปด้วย GD, เปิดผ่าน `file.php` หลังตรวจสิทธิ์ |
+| ไฟล์ระบบ | `.htaccess` ปิด `config*.php`, `inc/`, `uploads/`, `templates/`, `storage/`, `tools/`, `database/`, `*.sql/*.md/*.bat` |
+| สิทธิ์ | ตรวจบทบาทฝั่งเซิร์ฟเวอร์ทุกหน้า/ทุก action + บันทึกประวัติการใช้งาน |
+| ความลับ | รหัสผ่านฐานข้อมูลอยู่ใน `config.local.php` / env (ไม่อยู่ใน git) |
+
+## บทบาทผู้ใช้
+
+| บทบาท | สิทธิ์ |
+|---|---|
+| `user` เจ้าหน้าที่ | ครุภัณฑ์ของตน แจ้งซ่อม/ขอซื้อ โอนย้าย รับครุภัณฑ์ บันทึกผลตรวจสอบเมื่อได้รับมอบหมาย |
+| `department_head` หัวหน้าส่วน | + ดูครุภัณฑ์ของส่วนงาน ปรับสถานะคำขอ |
+| `director` ผู้อำนวยการ | + จัดการทะเบียนครุภัณฑ์ทั้งหมด |
+| `supply_officer` เจ้าหน้าที่พัสดุ | ทะเบียน โอนย้าย คำขอ คณะกรรมการ ตรวจสอบประจำปี จัดซื้อจัดจ้าง |
+| `admin` ผู้ดูแลระบบ | ทุกอย่าง + ผู้ใช้ ตั้งค่า ประวัติการใช้งาน |
+
+## โครงสร้างโปรเจกต์
+
+```
+├── index.php, assets.php, procurement*.php, inspection*.php ...  หน้าระบบ
+├── manual.php                 คู่มือในระบบ (+ โหมดพิมพ์สำหรับสร้าง PDF)
+├── config.php                 ค่าเริ่มต้น (ไม่มีความลับ)
+├── config.local.sample.php    ตัวอย่างค่าเฉพาะเครื่อง → config.local.php
+├── inc/                       bootstrap, db (MySQL/PostgreSQL), auth, layout, govdoc, procurement_docs, manual_content
+├── database/schema_pgsql.sql  โครงสร้างฐานข้อมูลสำหรับ Neon
+├── tools/migrate_to_neon.php  สคริปต์ย้ายข้อมูล MySQL → Neon (CLI)
+├── assets/                    css, js, ฟอนต์, โลโก้, ภาพครุฑ, คู่มือ (PDF/Word/ภาพประกอบ)
+├── tracking/                  หน้าติดตามสถานะสาธารณะ
+├── api/index.php, vercel.json front controller สำหรับ Vercel
+├── uploads/ storage/ templates/   (ไม่อยู่ใน git)
+└── setup_windows.bat          คัดลอก vendor/ไฟล์จากระบบ parcel เดิม
+```
+
+## การสำรองข้อมูล
+
+- MySQL: phpMyAdmin › `asset_management_db` › Export อย่างน้อยสัปดาห์ละครั้ง
+- Neon: Point-in-time restore ของ Neon และ/หรือ `pg_dump`
+- สำรองโฟลเดอร์ `uploads/` ควบคู่เสมอ
+
+## ประวัติเวอร์ชัน
+
+- **2.1.0** — รองรับ Neon (PostgreSQL) + สคริปต์ย้ายข้อมูล, ชุดเอกสาร Word จัดซื้อจัดจ้างครบ 10 ฉบับตามระเบียบ, ค่าตั้งเอกสารราชการ, คู่มือการใช้งาน (ในระบบ/PDF/Word), `config.local.php`, รองรับ Vercel (front controller + session ในฐานข้อมูล)
+- **2.0.0** — เขียนระบบใหม่ทั้งหมด (parcel2): ความปลอดภัย, UI ใหม่, ตรวจสอบประจำปีแบบกลุ่มกรรมการ, Telegram
+- **1.x** — ระบบ parcel เดิม

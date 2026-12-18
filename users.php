@@ -1,450 +1,177 @@
 <?php
-/**
- * User Management - จัดการผู้ใช้งาน (Admin Only)
- */
-require_once 'includes/auth.php';
-requireLogin();
-requireRole(['admin']);
+require __DIR__ . '/inc/bootstrap.php';
+require_role('admin');
+$pdo = db();
 
-// Get Dropdown Options
-$locations = $pdo->query("SELECT DISTINCT department FROM users WHERE department IS NOT NULL AND department != '' ORDER BY department")->fetchAll(PDO::FETCH_COLUMN);
-$positions = $pdo->query("SELECT * FROM authen_position ORDER BY id")->fetchAll();
-$levels = $pdo->query("SELECT * FROM authen_l_position ORDER BY id")->fetchAll();
+function random_password($len = 10)
+{
+    $chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+    $s = '';
+    for ($i = 0; $i < $len; $i++) $s .= $chars[random_int(0, strlen($chars) - 1)];
+    return $s;
+}
 
-$pageTitle = 'จัดการผู้ใช้งาน';
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $action = post('action');
+    $id = int_or_null(post('id'));
 
-// Filters
-$search = $_GET['search'] ?? '';
-$roleFilter = $_GET['role'] ?? '';
+    if ($action === 'save') {
+        $data = [
+            'full_name' => mb_substr(post('full_name'), 0, 150),
+            'email' => mb_substr(post('email'), 0, 100),
+            'phone' => mb_substr(post('phone'), 0, 20),
+            'department' => mb_substr(post('department'), 0, 100),
+            'position' => mb_substr(post('position'), 0, 100),
+            'position_level' => mb_substr(post('position_level'), 0, 100),
+            'role' => array_key_exists(post('role'), role_labels()) ? post('role') : 'user',
+        ];
+        $err = null;
+        if ($data['full_name'] === '') $err = 'กรุณากรอกชื่อ-สกุล';
+        if ($data['email'] !== '' && !filter_var($data['email'], FILTER_VALIDATE_EMAIL)) $err = 'รูปแบบอีเมลไม่ถูกต้อง';
+        if ($id && $id === uid() && $data['role'] !== 'admin') $err = 'ไม่สามารถลดสิทธิ์ผู้ดูแลระบบของตัวเองได้';
 
-// Build query
-$where = [];
+        if (!$id && !$err) {
+            $username = post('username');
+            $password = (string) ($_POST['password'] ?? '');
+            if (!preg_match('/^[A-Za-z0-9._-]{3,50}$/', $username)) $err = 'ชื่อผู้ใช้ต้องเป็นภาษาอังกฤษ/ตัวเลข 3-50 ตัวอักษร';
+            elseif (strlen($password) < 8) $err = 'รหัสผ่านต้องมีอย่างน้อย 8 ตัวอักษร';
+            else {
+                $c = $pdo->prepare('SELECT COUNT(*) FROM users WHERE username = ?');
+                $c->execute([$username]);
+                if ($c->fetchColumn()) $err = 'ชื่อผู้ใช้นี้มีอยู่แล้ว';
+            }
+        }
+        if ($err) {
+            flash('error', $err);
+            redirect('users.php', array_filter(['q' => post('q')]));
+        }
+        $nul = function ($v) { return $v === '' ? null : $v; };
+        if ($id) {
+            $pdo->prepare('UPDATE users SET full_name=?, email=?, phone=?, department=?, position=?, position_level=?, role=? WHERE id=?')
+                ->execute([$data['full_name'], $nul($data['email']), $nul($data['phone']), $nul($data['department']), $nul($data['position']), $nul($data['position_level']), $data['role'], $id]);
+            log_activity(uid(), 'user_update', "แก้ไขผู้ใช้ {$data['full_name']}");
+            flash('success', 'บันทึกข้อมูลผู้ใช้แล้ว');
+        } else {
+            $pdo->prepare('INSERT INTO users (username, password, full_name, email, phone, department, position, position_level, role) VALUES (?,?,?,?,?,?,?,?,?)')
+                ->execute([post('username'), password_hash((string) $_POST['password'], PASSWORD_DEFAULT), $data['full_name'], $nul($data['email']), $nul($data['phone']),
+                    $nul($data['department']), $nul($data['position']), $nul($data['position_level']), $data['role']]);
+            log_activity(uid(), 'user_create', "เพิ่มผู้ใช้ {$data['full_name']} (" . post('username') . ')');
+            flash('success', 'เพิ่มผู้ใช้แล้ว');
+        }
+        redirect('users.php', array_filter(['q' => post('q')]));
+    }
+
+    if ($action === 'toggle' && $id) {
+        if ($id === uid()) {
+            flash('error', 'ไม่สามารถระงับบัญชีของตัวเองได้');
+        } else {
+            $pdo->prepare('UPDATE users SET status = 1 - status WHERE id = ?')->execute([$id]);
+            log_activity(uid(), 'user_status', "เปลี่ยนสถานะผู้ใช้ ID $id");
+            flash('success', 'เปลี่ยนสถานะบัญชีแล้ว');
+        }
+        redirect('users.php', array_filter(['q' => post('q')]));
+    }
+
+    if ($action === 'reset' && $id) {
+        $new = random_password();
+        $pdo->prepare('UPDATE users SET password = ? WHERE id = ?')->execute([password_hash($new, PASSWORD_DEFAULT), $id]);
+        $pdo->prepare('DELETE FROM login_attempts WHERE username = (SELECT LOWER(username) FROM users WHERE id = ?)')->execute([$id]);
+        $n = $pdo->prepare('SELECT full_name FROM users WHERE id = ?');
+        $n->execute([$id]);
+        log_activity(uid(), 'user_reset_password', "รีเซ็ตรหัสผ่าน ID $id");
+        flash('success', 'รีเซ็ตรหัสผ่านของ ' . $n->fetchColumn() . " แล้ว — รหัสผ่านใหม่: $new (แจ้งผู้ใช้ให้เปลี่ยนหลังเข้าสู่ระบบ)");
+        redirect('users.php', array_filter(['q' => post('q')]));
+    }
+}
+
+$q = mb_substr(get('q'), 0, 100);
+$role = get('role');
+$where = ['1=1'];
 $params = [];
+if ($q !== '') { $where[] = '(username LIKE ? OR full_name LIKE ? OR department LIKE ? OR position LIKE ?)'; array_push($params, "%$q%", "%$q%", "%$q%", "%$q%"); }
+if (array_key_exists($role, role_labels())) { $where[] = 'role = ?'; $params[] = $role; }
+$ws = implode(' AND ', $where);
+$st = $pdo->prepare("SELECT COUNT(*) FROM users WHERE $ws");
+$st->execute($params);
+$total = (int) $st->fetchColumn();
+list($offset, $limit, $page, $pages) = paginate($total, 25);
+$st = $pdo->prepare("SELECT u.*, (SELECT COUNT(*) FROM assets a WHERE a.holder_id = u.id) AS asset_count FROM users u WHERE $ws ORDER BY u.status DESC, u.full_name LIMIT $limit OFFSET $offset");
+$st->execute($params);
+$rows = $st->fetchAll();
 
-if ($search) {
-    $where[] = "(username LIKE ? OR full_name LIKE ? OR email LIKE ? OR department LIKE ?)";
-    $params = array_merge($params, ["%$search%", "%$search%", "%$search%", "%$search%"]);
-}
+$suggest = function ($sql) use ($pdo) {
+    try { return $pdo->query($sql)->fetchAll(PDO::FETCH_COLUMN); } catch (Throwable $e) { return []; }
+};
+$depts = array_unique(array_merge($suggest("SELECT part_name FROM authen_part"), $suggest("SELECT DISTINCT department FROM users WHERE department <> ''")));
+$positions = array_unique(array_merge($suggest("SELECT position FROM authen_position"), $suggest("SELECT DISTINCT position FROM users WHERE position <> ''")));
+$levels = array_unique(array_merge($suggest("SELECT level_position FROM authen_l_position"), $suggest("SELECT DISTINCT position_level FROM users WHERE position_level <> ''")));
+sort($depts); sort($positions); sort($levels);
 
-if ($roleFilter) {
-    $where[] = "role = ?";
-    $params[] = $roleFilter;
-}
-
-$whereSQL = $where ? 'WHERE ' . implode(' AND ', $where) : '';
-
-// Execute query
-$stmt = $pdo->prepare("SELECT * FROM users $whereSQL ORDER BY role, full_name");
-$stmt->execute($params);
-$users = $stmt->fetchAll();
-
-include 'includes/header.php';
-include 'includes/sidebar.php';
+page_header('ผู้ใช้งาน', 'users');
 ?>
-
-<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
-    <div>
-        <h1 class="text-2xl font-extrabold text-gray-800 flex items-center gap-2">
-            <i class="fas fa-users-cog text-blue-900"></i> จัดการผู้ใช้งาน
-        </h1>
-        <p class="text-gray-500 text-sm mt-1">ทั้งหมด
-            <?= count($users) ?> คน
-        </p>
-    </div>
-    <button onclick="showAddUserForm()"
-        class="btn-press bg-blue-900 text-white px-6 py-3 rounded-xl font-semibold border-b-4 border-yellow-700 hover:bg-blue-800 flex items-center gap-2 shadow-lg">
-        <i class="fas fa-user-plus"></i> เพิ่มผู้ใช้ใหม่
-    </button>
+<div class="page-actions">
+    <button class="btn btn-primary" type="button" data-open="dlg-user" data-title="เพิ่มผู้ใช้ใหม่" data-fill='{"id":"","full_name":"","email":"","phone":"","department":"","position":"","position_level":"","role":"user"}'><?= icon('plus') ?> เพิ่มผู้ใช้</button>
 </div>
-
-<!-- Search & Filters -->
-<div class="bg-white rounded-xl shadow-sm border border-gray-100 p-4 mb-6">
-    <form method="GET" class="grid grid-cols-1 md:grid-cols-3 gap-3">
-        <div class="relative md:col-span-2">
-            <input type="text" name="search" value="<?= htmlspecialchars($search) ?>"
-                placeholder="ค้นหาชื่อ, ชื่อผู้ใช้, อีเมล, แผนก..."
-                class="w-full pl-10 pr-4 py-2.5 border-2 border-gray-200 rounded-xl text-sm focus:border-blue-900 focus:outline-none transition">
-            <i class="fas fa-search absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"></i>
-        </div>
-        <div class="flex gap-2">
-            <select name="role" onchange="this.form.submit()"
-                class="border-2 border-gray-200 rounded-xl px-4 py-2.5 text-sm focus:border-blue-900 focus:outline-none transition flex-1 cursor-pointer">
-                <option value="">-- ทุกสิทธิ์ --</option>
-                <option value="admin" <?= $roleFilter === 'admin' ? 'selected' : '' ?>>ผู้ดูแลระบบ</option>
-                <option value="director" <?= $roleFilter === 'director' ? 'selected' : '' ?>>ผู้อำนวยการฯ</option>
-                <option value="supply_officer" <?= $roleFilter === 'supply_officer' ? 'selected' : '' ?>>เจ้าหน้าที่พัสดุ
-                </option>
-                <option value="department_head" <?= $roleFilter === 'department_head' ? 'selected' : '' ?>>หัวหน้าส่วน
-                </option>
-                <option value="user" <?= $roleFilter === 'user' ? 'selected' : '' ?>>ผู้ใช้งานทั่วไป</option>
-            </select>
-            <button type="submit"
-                class="bg-blue-900 text-white rounded-xl px-6 py-2.5 font-semibold hover:bg-blue-800 transition shadow-lg">
-                <i class="fas fa-search"></i>
-            </button>
-            <?php if ($search || $roleFilter): ?>
-                <a href="users.php"
-                    class="bg-gray-200 text-gray-600 rounded-xl px-4 py-2.5 hover:bg-gray-300 transition flex items-center justify-center"
-                    title="ล้างค่าค้นหา">
-                    <i class="fas fa-times"></i>
-                </a>
-            <?php endif; ?>
-        </div>
+<div class="card">
+    <form class="toolbar" method="get">
+        <label class="grow">ค้นหา<input type="search" name="q" value="<?= e($q) ?>" placeholder="ชื่อผู้ใช้, ชื่อ-สกุล, ห้อง/แผนก, ตำแหน่ง"></label>
+        <label>สิทธิ์<select name="role" data-autosubmit><?= options(role_labels(), $role, 'ทั้งหมด') ?></select></label>
+        <button class="btn btn-primary" type="submit"><?= icon('search') ?></button>
     </form>
+    <div class="table-wrap"><table>
+        <thead><tr><th>ชื่อ-สกุล</th><th>ชื่อผู้ใช้</th><th class="hide-sm">ห้อง/แผนก · ตำแหน่ง</th><th>สิทธิ์</th><th class="num hide-sm">ครุภัณฑ์</th><th>สถานะ</th><th></th></tr></thead>
+        <tbody>
+        <?php foreach ($rows as $r): ?>
+            <tr>
+                <td><b><?= e($r['full_name']) ?></b><span class="sub"><?= e($r['email'] ?: '') ?> <?= e($r['phone'] ?: '') ?></span></td>
+                <td><?= e($r['username']) ?></td>
+                <td class="hide-sm"><?= e($r['department'] ?: '-') ?><span class="sub"><?= e(trim($r['position'] . ' ' . $r['position_level'])) ?></span></td>
+                <td><?= badge(role_label($r['role']), $r['role'] === 'admin' ? 'b-admin' : 'b-staff') ?></td>
+                <td class="num hide-sm"><?= (int) $r['asset_count'] ?></td>
+                <td><?= (int) $r['status'] === 1 ? badge('ใช้งาน', 'b-ok') : badge('ระงับ', 'b-bad') ?></td>
+                <td class="actions">
+                    <button class="btn btn-sm" type="button" data-open="dlg-user" data-title="แก้ไขผู้ใช้: <?= e($r['username']) ?>"
+                        data-fill='<?= e(json_encode(['id' => (int) $r['id'], 'full_name' => $r['full_name'], 'email' => $r['email'], 'phone' => $r['phone'], 'department' => $r['department'], 'position' => $r['position'], 'position_level' => $r['position_level'], 'role' => $r['role']], JSON_UNESCAPED_UNICODE)) ?>'><?= icon('edit') ?></button>
+                    <form method="post" data-confirm="รีเซ็ตรหัสผ่านของ <?= e($r['full_name']) ?>? ระบบจะสร้างรหัสผ่านใหม่ให้"><?= csrf_field() ?>
+                        <input type="hidden" name="action" value="reset"><input type="hidden" name="id" value="<?= (int) $r['id'] ?>"><input type="hidden" name="q" value="<?= e($q) ?>">
+                        <button class="btn btn-sm" type="submit" title="รีเซ็ตรหัสผ่าน"><?= icon('key') ?></button></form>
+                    <?php if ((int) $r['id'] !== uid()): ?>
+                    <form method="post" data-confirm="<?= (int) $r['status'] === 1 ? 'ระงับการใช้งาน' : 'เปิดใช้งาน' ?>บัญชี <?= e($r['full_name']) ?>?" <?= (int) $r['status'] === 1 ? 'data-danger' : '' ?>><?= csrf_field() ?>
+                        <input type="hidden" name="action" value="toggle"><input type="hidden" name="id" value="<?= (int) $r['id'] ?>"><input type="hidden" name="q" value="<?= e($q) ?>">
+                        <button class="btn btn-sm <?= (int) $r['status'] === 1 ? 'btn-danger' : 'btn-ok' ?>" type="submit" title="<?= (int) $r['status'] === 1 ? 'ระงับ' : 'เปิดใช้งาน' ?>"><?= icon((int) $r['status'] === 1 ? 'lock' : 'check') ?></button></form>
+                    <?php endif; ?>
+                </td>
+            </tr>
+        <?php endforeach; ?>
+        <?php if (!$rows): ?><tr><td colspan="7" class="empty">ไม่พบผู้ใช้</td></tr><?php endif; ?>
+        </tbody>
+    </table></div>
+    <?= pager_html($page, $pages, $total) ?>
 </div>
 
-<!-- Users Table -->
-<div class="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
-    <div class="overflow-x-auto">
-        <table class="data-table">
-            <thead>
-                <tr>
-                    <th>#</th>
-                    <th>ชื่อ-สกุล</th>
-                    <th>ชื่อผู้ใช้</th>
-                    <th>อีเมล</th>
-                    <th>แผนก</th>
-                    <th>สิทธิ์</th>
-                    <th>สถานะ</th>
-                    <th class="text-center">จัดการ</th>
-                </tr>
-            </thead>
-            <tbody>
-                <?php foreach ($users as $i => $user): ?>
-                    <tr class="animate-fade-in" style="animation-delay:<?= $i * 0.03 ?>s">
-                        <td class="text-gray-400">
-                            <?= $i + 1 ?>
-                        </td>
-                        <td>
-                            <div class="flex items-center gap-3">
-                                <div
-                                    class="w-9 h-9 bg-blue-900 rounded-full flex items-center justify-center text-yellow-400 font-bold text-sm flex-shrink-0">
-                                    <?= mb_substr($user['full_name'], 0, 1, 'UTF-8') ?>
-                                </div>
-                                <div>
-                                    <p class="font-semibold text-gray-800">
-                                        <?= htmlspecialchars($user['full_name']) ?>
-                                    </p>
-                                    <p class="text-xs text-gray-500">
-                                        <?= htmlspecialchars($user['position'] ?? '') ?>
-                                    </p>
-                                </div>
-                            </div>
-                        </td>
-                        <td class="font-mono text-sm">
-                            <?= htmlspecialchars($user['username']) ?>
-                        </td>
-                        <td class="text-sm">
-                            <?= htmlspecialchars($user['email'] ?? '-') ?>
-                        </td>
-                        <td class="text-sm">
-                            <?= htmlspecialchars($user['department'] ?? '-') ?>
-                        </td>
-                        <td>
-                            <?php
-                            $roleBadge = [
-                                'admin' => 'bg-red-100 text-red-800',
-                                'supply_officer' => 'bg-yellow-100 text-yellow-800',
-                                'department_head' => 'bg-purple-100 text-purple-800',
-                                'director' => 'bg-indigo-100 text-indigo-800',
-                                'user' => 'bg-blue-100 text-blue-800'
-                            ];
-                            ?>
-                            <span class="badge <?= $roleBadge[$user['role']] ?? '' ?>">
-                                <?= getRoleLabel($user['role']) ?>
-                            </span>
-                        </td>
-                        <td>
-                            <span class="badge <?= $user['status'] ? 'badge-active' : 'badge-retired' ?>">
-                                <?= $user['status'] ? 'ใช้งาน' : 'ปิด' ?>
-                            </span>
-                        </td>
-                        <td class="text-center">
-                            <div class="flex items-center justify-center gap-1">
-                                <button onclick="editUser(<?= htmlspecialchars(json_encode($user)) ?>)"
-                                    class="p-2 text-yellow-600 hover:bg-yellow-50 rounded-lg transition" title="แก้ไข">
-                                    <i class="fas fa-edit"></i>
-                                </button>
-                                <button
-                                    onclick="resetPassword(<?= $user['id'] ?>, '<?= htmlspecialchars($user['full_name']) ?>')"
-                                    class="p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition" title="รีเซ็ตรหัสผ่าน">
-                                    <i class="fas fa-key"></i>
-                                </button>
-                                <?php if ($user['id'] != $_SESSION['user_id']): ?>
-                                    <button onclick="toggleUserStatus(<?= $user['id'] ?>, <?= $user['status'] ?>)"
-                                        class="p-2 text-<?= $user['status'] ? 'red' : 'green' ?>-600 hover:bg-gray-50 rounded-lg transition"
-                                        title="<?= $user['status'] ? 'ปิดการใช้งาน' : 'เปิดการใช้งาน' ?>">
-                                        <i class="fas fa-<?= $user['status'] ? 'ban' : 'check' ?>"></i>
-                                    </button>
-                                <?php endif; ?>
-                            </div>
-                        </td>
-                    </tr>
-                <?php endforeach; ?>
-            </tbody>
-        </table>
-    </div>
-</div>
-
-<script>
-    const locations = <?= json_encode($locations) ?>;
-    const positions = <?= json_encode($positions) ?>;
-    const levels = <?= json_encode($levels) ?>;
-
-    function renderSelect(id, items, selected, labelKey) {
-        let html = `<select id="${id}" class="w-full border-2 border-gray-200 rounded-lg px-3 py-2 text-sm focus:border-blue-900 focus:outline-none">`;
-        html += '<option value="">-- เลือก --</option>';
-        items.forEach(item => {
-            const val = typeof item === 'object' ? item[labelKey] : item;
-            const label = typeof item === 'object' ? item[labelKey] : item;
-            const isSelected = selected === val ? 'selected' : '';
-            html += `<option value="${val}" ${isSelected}>${label}</option>`;
-        });
-        html += '</select>';
-        return html;
-    }
-
-    function showAddUserForm() {
-        SwalThemed.fire({
-            title: '<i class="fas fa-user-plus text-blue-900"></i> เพิ่มผู้ใช้ใหม่',
-            html: `
-            <div class="text-left space-y-3">
-                <div class="grid grid-cols-2 gap-3">
-                    <div>
-                        <label class="block text-xs font-semibold text-gray-600 mb-1">ชื่อผู้ใช้ *</label>
-                        <input id="nu_user" class="w-full border-2 border-gray-200 rounded-lg px-3 py-2 text-sm focus:border-blue-900 focus:outline-none" placeholder="username">
-                    </div>
-                    <div>
-                        <label class="block text-xs font-semibold text-gray-600 mb-1">รหัสผ่าน *</label>
-                        <input id="nu_pass" type="password" class="w-full border-2 border-gray-200 rounded-lg px-3 py-2 text-sm focus:border-blue-900 focus:outline-none" placeholder="password">
-                    </div>
+<dialog class="modal wide" id="dlg-user">
+    <form method="post" autocomplete="off">
+        <div class="modal-head"><h3>ผู้ใช้</h3><button class="modal-x" type="button" data-close>×</button></div>
+        <div class="modal-body">
+            <?= csrf_field() ?><input type="hidden" name="action" value="save"><input type="hidden" name="id"><input type="hidden" name="q" value="<?= e($q) ?>">
+            <div class="form-grid">
+                <div class="full form-grid" data-new-only>
+                    <label>ชื่อผู้ใช้ (ภาษาอังกฤษ) <span class="req">*</span><input name="username" maxlength="50" pattern="[A-Za-z0-9._\-]{3,50}" autocomplete="off"></label>
+                    <label>รหัสผ่าน (อย่างน้อย 8 ตัว) <span class="req">*</span><input type="password" name="password" minlength="8" autocomplete="new-password"></label>
                 </div>
-                <div>
-                    <label class="block text-xs font-semibold text-gray-600 mb-1">ชื่อ-สกุล *</label>
-                    <input id="nu_name" class="w-full border-2 border-gray-200 rounded-lg px-3 py-2 text-sm focus:border-blue-900 focus:outline-none" placeholder="ชื่อ-สกุล">
-                </div>
-                <div class="grid grid-cols-2 gap-3">
-                    <div>
-                        <label class="block text-xs font-semibold text-gray-600 mb-1">อีเมล</label>
-                        <input id="nu_email" type="email" class="w-full border-2 border-gray-200 rounded-lg px-3 py-2 text-sm focus:border-blue-900 focus:outline-none">
-                    </div>
-                    <div>
-                        <label class="block text-xs font-semibold text-gray-600 mb-1">โทรศัพท์</label>
-                        <input id="nu_phone" class="w-full border-2 border-gray-200 rounded-lg px-3 py-2 text-sm focus:border-blue-900 focus:outline-none">
-                    </div>
-                </div>
-                <div class="grid grid-cols-2 gap-3">
-                    <div>
-                        <label class="block text-xs font-semibold text-gray-600 mb-1">ห้องปฏิบัติงาน</label>
-                        ${renderSelect('nu_dept', locations, '', '')}
-                    </div>
-                    <div>
-                        <label class="block text-xs font-semibold text-gray-600 mb-1">ตำแหน่ง</label>
-                        ${renderSelect('nu_pos', positions, '', 'position')}
-                    </div>
-                </div>
-                <div class="grid grid-cols-2 gap-3">
-                    <div>
-                        <label class="block text-xs font-semibold text-gray-600 mb-1">ระดับตำแหน่ง</label>
-                        ${renderSelect('nu_lvl', levels, '', 'level_position')}
-                    </div>
-                    <div>
-                        <label class="block text-xs font-semibold text-gray-600 mb-1">สิทธิ์</label>
-                        <select id="nu_role" class="w-full border-2 border-gray-200 rounded-lg px-3 py-2 text-sm focus:border-blue-900 focus:outline-none">
-                            <option value="user">ผู้ใช้งานทั่วไป</option>
-                            <option value="department_head">หัวหน้าส่วน</option>
-                            <option value="supply_officer">เจ้าหน้าที่พัสดุ</option>
-                            <option value="director">ผู้อำนวยการฯ</option>
-                            <option value="admin">ผู้ดูแลระบบ</option>
-                        </select>
-                    </div>
-                </div>
+                <label class="full">ชื่อ-สกุล <span class="req">*</span><input name="full_name" required maxlength="150"></label>
+                <label>อีเมล<input type="email" name="email" maxlength="100"></label>
+                <label>โทรศัพท์<input name="phone" maxlength="20"></label>
+                <label>ห้องปฏิบัติงาน / แผนก<input name="department" list="dl-dept" maxlength="100"></label>
+                <label>สิทธิ์การใช้งาน<select name="role"><?= options(role_labels()) ?></select></label>
+                <label>ตำแหน่ง<input name="position" list="dl-pos" maxlength="100"></label>
+                <label>ระดับตำแหน่ง<input name="position_level" list="dl-level" maxlength="100"></label>
             </div>
-        `,
-            showCancelButton: true,
-            confirmButtonText: '<i class="fas fa-save"></i> บันทึก',
-            cancelButtonText: 'ยกเลิก',
-            width: '600px',
-            preConfirm: () => {
-                const u = document.getElementById('nu_user').value.trim();
-                const p = document.getElementById('nu_pass').value;
-                const n = document.getElementById('nu_name').value.trim();
-                if (!u || !p || !n) { Swal.showValidationMessage('กรุณากรอกข้อมูลที่จำเป็น'); return false; }
-                return {
-                    username: u, password: p, full_name: n,
-                    email: document.getElementById('nu_email').value,
-                    phone: document.getElementById('nu_phone').value,
-                    department: document.getElementById('nu_dept').value,
-                    position: document.getElementById('nu_pos').value,
-                    position_level: document.getElementById('nu_lvl').value,
-                    role: document.getElementById('nu_role').value
-                };
-            }
-        }).then(r => {
-            if (r.isConfirmed) {
-                showLoading();
-                fetch('api/users.php', {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ action: 'create', ...r.value })
-                }).then(r => r.json()).then(d => {
-                    if (d.success) SwalThemed.fire({ icon: 'success', title: 'เพิ่มผู้ใช้สำเร็จ!', timer: 1500, showConfirmButton: false }).then(() => location.reload());
-                    else SwalThemed.fire({ icon: 'error', title: 'ผิดพลาด', text: d.message });
-                });
-            }
-        });
-    }
-
-    function editUser(user) {
-        SwalThemed.fire({
-            title: '<i class="fas fa-edit text-yellow-600"></i> แก้ไขผู้ใช้',
-            html: `
-            <div class="text-left space-y-3">
-                <div>
-                    <label class="block text-xs font-semibold text-gray-600 mb-1">ชื่อ-สกุล</label>
-                    <input id="eu_name" value="${user.full_name}" class="w-full border-2 border-gray-200 rounded-lg px-3 py-2 text-sm focus:border-blue-900 focus:outline-none">
-                </div>
-                <div class="grid grid-cols-2 gap-3">
-                    <div>
-                        <label class="block text-xs font-semibold text-gray-600 mb-1">อีเมล</label>
-                        <input id="eu_email" value="${user.email || ''}" class="w-full border-2 border-gray-200 rounded-lg px-3 py-2 text-sm focus:border-blue-900 focus:outline-none">
-                    </div>
-                    <div>
-                        <label class="block text-xs font-semibold text-gray-600 mb-1">โทรศัพท์</label>
-                        <input id="eu_phone" value="${user.phone || ''}" class="w-full border-2 border-gray-200 rounded-lg px-3 py-2 text-sm focus:border-blue-900 focus:outline-none">
-                    </div>
-                </div>
-                <div class="grid grid-cols-2 gap-3">
-                    <div>
-                        <label class="block text-xs font-semibold text-gray-600 mb-1">ห้องปฏิบัติงาน</label>
-                        ${renderSelect('eu_dept', locations, user.department, '')}
-                    </div>
-                    <div>
-                        <label class="block text-xs font-semibold text-gray-600 mb-1">ตำแหน่ง</label>
-                        ${renderSelect('eu_pos', positions, user.position, 'position')}
-                    </div>
-                </div>
-                <div class="grid grid-cols-2 gap-3">
-                    <div>
-                        <label class="block text-xs font-semibold text-gray-600 mb-1">ระดับตำแหน่ง</label>
-                        ${renderSelect('eu_lvl', levels, user.position_level, 'level_position')}
-                    </div>
-                    <div>
-                        <label class="block text-xs font-semibold text-gray-600 mb-1">สิทธิ์</label>
-                        <select id="eu_role" class="w-full border-2 border-gray-200 rounded-lg px-3 py-2 text-sm focus:border-blue-900 focus:outline-none">
-                            <option value="user" ${user.role === 'user' ? 'selected' : ''}>ผู้ใช้งานทั่วไป</option>
-                            <option value="department_head" ${user.role === 'department_head' ? 'selected' : ''}>หัวหน้าส่วน</option>
-                            <option value="supply_officer" ${user.role === 'supply_officer' ? 'selected' : ''}>เจ้าหน้าที่พัสดุ</option>
-                            <option value="director" ${user.role === 'director' ? 'selected' : ''}>ผู้อำนวยการฯ</option>
-                            <option value="admin" ${user.role === 'admin' ? 'selected' : ''}>ผู้ดูแลระบบ</option>
-                        </select>
-                    </div>
-                </div>
-            </div>
-        `,
-            showCancelButton: true, confirmButtonText: '<i class="fas fa-save"></i> บันทึก', cancelButtonText: 'ยกเลิก', width: '600px',
-            preConfirm: () => ({
-                id: user.id,
-                full_name: document.getElementById('eu_name').value,
-                email: document.getElementById('eu_email').value,
-                phone: document.getElementById('eu_phone').value,
-                department: document.getElementById('eu_dept').value,
-                position: document.getElementById('eu_pos').value,
-                position_level: document.getElementById('eu_lvl').value,
-                role: document.getElementById('eu_role').value
-            })
-        }).then(r => {
-            if (r.isConfirmed) {
-                showLoading();
-                fetch('api/users.php', {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ action: 'update', ...r.value })
-                }).then(r => r.json()).then(d => {
-                    if (d.success) SwalThemed.fire({ icon: 'success', title: 'บันทึกเรียบร้อย!', timer: 1500, showConfirmButton: false }).then(() => location.reload());
-                    else SwalThemed.fire({ icon: 'error', title: 'ผิดพลาด', text: d.message });
-                });
-            }
-        });
-    }
-
-    function toggleUserStatus(id, currentStatus) {
-        const newStatus = currentStatus ? 0 : 1;
-        SwalThemed.fire({
-            icon: 'warning', title: currentStatus ? 'ปิดการใช้งาน?' : 'เปิดการใช้งาน?',
-            text: currentStatus ? 'ผู้ใช้จะไม่สามารถเข้าสู่ระบบได้' : 'ผู้ใช้จะสามารถเข้าสู่ระบบได้อีกครั้ง',
-            showCancelButton: true, confirmButtonText: 'ยืนยัน', cancelButtonText: 'ยกเลิก',
-            confirmButtonColor: currentStatus ? '#dc2626' : '#16a34a'
-        }).then(r => {
-            if (r.isConfirmed) {
-                showLoading();
-                fetch('api/users.php', {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ action: 'toggle_status', id, status: newStatus })
-                }).then(r => r.json()).then(d => {
-                    if (d.success) SwalThemed.fire({ icon: 'success', title: 'สำเร็จ!', timer: 1500, showConfirmButton: false }).then(() => location.reload());
-                    else SwalThemed.fire({ icon: 'error', title: 'ผิดพลาด', text: d.message });
-                });
-            }
-        });
-    }
-
-    function resetPassword(id, name) {
-        SwalThemed.fire({
-            title: '<i class="fas fa-key text-blue-900"></i> รีเซ็ตรหัสผ่าน',
-            html: `ยืนยันรีเซ็ตรหัสผ่านของ <b>${name}</b><br><span class="text-sm text-gray-500">ระบบจะสุ่มรหัสผ่านใหม่ให้ทันที</span>`,
-            icon: 'warning',
-            showCancelButton: true,
-            confirmButtonText: 'ยืนยันรีเซ็ต',
-            cancelButtonText: 'ยกเลิก',
-            confirmButtonColor: '#1e3a8a'
-        }).then((result) => {
-            if (result.isConfirmed) {
-                showLoading();
-                fetch('api/users.php', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ action: 'reset_password', id: id })
-                })
-                    .then(response => response.json())
-                    .then(data => {
-                        if (data.success) {
-                            SwalThemed.fire({
-                                title: 'รีเซ็ตสำเร็จ!',
-                                html: `
-                                <div class="text-center">
-                                    <p class="text-sm text-gray-600 mb-2">รหัสผ่านใหม่คือ:</p>
-                                    <div class="bg-gray-100 p-4 rounded-lg border-2 border-dashed border-yellow-500 font-mono text-xl font-bold tracking-wider relative group mx-auto max-w-xs">
-                                        <span id="new-pwd" class="text-blue-900 select-all">${data.new_password}</span>
-                                        <button onclick="copyToClipboard('${data.new_password}', this)" class="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-blue-600 transition p-2" title="คัดลอก">
-                                            <i class="far fa-copy"></i>
-                                        </button>
-                                    </div>
-                                    <p class="text-xs text-red-500 mt-3"><i class="fas fa-exclamation-triangle"></i> กรุณาบันทึกรหัสผ่านนี้ไว้ก่อนปิดหน้าต่าง</p>
-                                </div>
-                            `,
-                                icon: 'success',
-                                confirmButtonText: 'ปิด'
-                            });
-                        } else {
-                            SwalThemed.fire('ผิดพลาด', data.message || 'ไม่สามารถรีเซ็ตได้', 'error');
-                        }
-                    });
-            }
-        });
-    }
-
-    function copyToClipboard(text, btn) {
-        navigator.clipboard.writeText(text).then(() => {
-            const icon = btn.querySelector('i');
-            if (icon) {
-                icon.className = 'fas fa-check text-green-500';
-                setTimeout(() => icon.className = 'far fa-copy', 2000);
-            }
-            const Toast = Swal.mixin({
-                toast: true, position: 'top-end', showConfirmButton: false, timer: 1500, timerProgressBar: true
-            });
-            Toast.fire({ icon: 'success', title: 'คัดลอกแล้ว' });
-        });
-    }
-</script>
-
-<?php include 'includes/footer.php'; ?>
+            <datalist id="dl-dept"><?php foreach ($depts as $d): ?><option value="<?= e($d) ?>"><?php endforeach; ?></datalist>
+            <datalist id="dl-pos"><?php foreach ($positions as $d): ?><option value="<?= e($d) ?>"><?php endforeach; ?></datalist>
+            <datalist id="dl-level"><?php foreach ($levels as $d): ?><option value="<?= e($d) ?>"><?php endforeach; ?></datalist>
+        </div>
+        <div class="modal-foot"><button class="btn" type="button" data-close>ยกเลิก</button><button class="btn btn-primary" type="submit"><?= icon('check') ?> บันทึก</button></div>
+    </form>
+</dialog>
+<?php page_footer();

@@ -1,0 +1,21 @@
+# ---- ความปลอดภัยพื้นฐาน ----
+Options -Indexes
+ServerSignature Off
+DirectoryIndex index.php
+
+# ห้ามเปิดไฟล์ระบบ/ไฟล์ซ่อน/ไฟล์สำรอง ผ่านเว็บ
+<FilesMatch "(^\.|\.(sql|log|bak|ini|md|lock|json|sh|bat|dist)$|^config(\.local|\.local\.sample)?\.php$|^composer\.(json|lock)$)">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "DENY"
+    Header always unset X-Powered-By
+</IfModule>

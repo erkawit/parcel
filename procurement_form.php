@@ -1,992 +1,337 @@
 <?php
-/**
- * Procurement Form - สร้าง/แก้ไขรายการจัดซื้อจัดจ้างภาครัฐ และจัดทำเอกสารราชการ Word (.docx)
- */
-require_once 'includes/auth.php';
-requireLogin();
+require __DIR__ . '/inc/bootstrap.php';
+require __DIR__ . '/inc/procurement_docs.php';
+require_login();
+$pdo = db();
+$officer = is_officer();
+$seeAll = has_role('admin', 'supply_officer', 'director', 'department_head');
 
-$currentUser = getCurrentUser();
-$isManager = hasRole(['admin', 'supply_officer']);
-
-// Ensure schema columns exist
-try {
-    $cols = $pdo->query("SHOW COLUMNS FROM procurements")->fetchAll(PDO::FETCH_COLUMN);
-    $alterations = [
-        'vendor_address' => "ALTER TABLE procurements ADD COLUMN vendor_address VARCHAR(255) NULL DEFAULT NULL AFTER vendor_name",
-        'vendor_tax_id' => "ALTER TABLE procurements ADD COLUMN vendor_tax_id VARCHAR(30) NULL DEFAULT NULL AFTER vendor_address",
-        'budget_source' => "ALTER TABLE procurements ADD COLUMN budget_source VARCHAR(255) NULL DEFAULT NULL AFTER buy_reason",
-        'head_director_name' => "ALTER TABLE procurements ADD COLUMN head_director_name VARCHAR(150) NULL DEFAULT NULL AFTER head_officer_id",
-        'head_director_position' => "ALTER TABLE procurements ADD COLUMN head_director_position VARCHAR(150) NULL DEFAULT NULL AFTER head_director_name",
-        'inspect_date' => "ALTER TABLE procurements ADD COLUMN inspect_date DATE NULL DEFAULT NULL AFTER delivery_date",
-        'service_request_id' => "ALTER TABLE procurements ADD COLUMN service_request_id INT NULL DEFAULT NULL AFTER requester_id"
+/** ฟิลด์ข้อความ/วันที่/ตัวเลขของรายการจัดซื้อจัดจ้าง (ชื่อคอลัมน์ => [ชนิด, ความยาว]) */
+function proc_fields()
+{
+    return [
+        'doc_no' => ['text', 50], 'subject' => ['text', 255], 'repair_reason' => ['text', 3000], 'buy_reason' => ['text', 3000], 'spec_detail' => ['text', 5000],
+        'vendor_name' => ['text', 255], 'vendor_address' => ['text', 500], 'vendor_tax_id' => ['text', 20], 'vendor_phone' => ['text', 50],
+        'budget_source' => ['text', 255], 'reference_source' => ['text', 255], 'warranty' => ['text', 255], 'penalty_rate' => ['text', 100],
+        'po_no' => ['text', 50], 'receipt_no' => ['text', 50],
+        'doc_date' => ['date'], 'due_date' => ['date'], 'po_date' => ['date'], 'approve_date' => ['date'], 'invoice_date' => ['date'], 'inspect_date' => ['date'],
+        'reference_price' => ['money'],
+        'inspector_id' => ['int'], 'inspector2_id' => ['int'], 'inspector3_id' => ['int'], 'supply_officer_id' => ['int'], 'head_officer_id' => ['int'],
+        'director_id' => ['int'], 'chief_id' => ['int'],
+        'is_sme' => ['flag'], 'is_local_made' => ['flag'],
     ];
-    foreach ($alterations as $col => $sql) {
-        if (!in_array($col, $cols)) {
-            $pdo->exec($sql);
+}
+
+function proc_load($id)
+{
+    $st = db()->prepare('SELECT p.*, r.full_name AS requester_name FROM procurements p LEFT JOIN users r ON r.id = p.requester_id WHERE p.id = ?');
+    $st->execute([(int) $id]);
+    $p = $st->fetch();
+    if ($p) {
+        $it = db()->prepare('SELECT pi.*, a.asset_code FROM procurement_items pi LEFT JOIN assets a ON a.id = pi.asset_id WHERE pi.procurement_id = ? ORDER BY pi.id');
+        $it->execute([(int) $id]);
+        $p['items'] = $it->fetchAll();
+    }
+    return $p;
+}
+
+function fiscal_year_of($date)
+{
+    $ts = strtotime($date ?: 'now');
+    $y = (int) date('Y', $ts) + 543;
+    return (int) date('n', $ts) >= 10 ? $y + 1 : $y;
+}
+
+function user_name($id)
+{
+    if (!$id) return '-';
+    $st = db()->prepare('SELECT full_name FROM users WHERE id = ?');
+    $st->execute([(int) $id]);
+    return $st->fetchColumn() ?: '-';
+}
+
+// =====================================================================
+// ดูรายละเอียด + ส่งออกเอกสาร
+// =====================================================================
+if (get('view')) {
+    $p = proc_load(get('view'));
+    if (!$p || (!$seeAll && (int) $p['requester_id'] !== uid())) {
+        flash('error', 'ไม่พบรายการ หรือคุณไม่มีสิทธิ์ดู');
+        redirect('procurement.php');
+    }
+    $canEdit = $officer || ((int) $p['requester_id'] === uid() && in_array($p['status'], ['draft', 'pending'], true));
+    $docs = procurement_doc_list($p['type']);
+    $missing = [];
+    if (!$p['supply_officer_id']) $missing[] = 'เจ้าหน้าที่พัสดุ';
+    if (!$p['director_id']) $missing[] = 'ผู้มีอำนาจอนุมัติ';
+    if ($p['type'] !== 'cash' && !$p['inspector_id']) $missing[] = 'ผู้ตรวจรับพัสดุ';
+    if ($p['type'] !== 'cash' && !$p['vendor_name']) $missing[] = 'ชื่อผู้ขาย/ผู้รับจ้าง';
+    if (!settings('doc_unit')) $missing[] = 'ค่าตั้งเอกสารราชการ (เมนูตั้งค่าระบบ)';
+    page_header($p['doc_no'], 'procurement', procurement_types()[$p['type']] ?? 'จัดซื้อ/จัดจ้าง');
+    ?>
+    <div class="page-actions">
+        <a class="btn" href="<?= e(url('procurement.php')) ?>">‹ กลับ</a>
+        <?php if ($canEdit): ?>
+            <a class="btn" href="<?= e(url('procurement_form.php', ['id' => $p['id']])) ?>"><?= icon('edit') ?> แก้ไข / กรอกข้อมูลเอกสาร</a>
+            <form method="post" action="<?= e(url('procurement.php')) ?>" class="inline" data-confirm="ลบรายการ <?= e($p['doc_no']) ?>?" data-confirm-ok="ลบ" data-danger>
+                <?= csrf_field() ?><input type="hidden" name="action" value="delete"><input type="hidden" name="id" value="<?= (int) $p['id'] ?>">
+                <button class="btn btn-danger" type="submit"><?= icon('trash') ?> ลบ</button>
+            </form>
+        <?php endif; ?>
+    </div>
+
+    <div class="card">
+        <?= card_head('เอกสาร Word (หนังสือ / บันทึกข้อความ)', '<a class="btn btn-primary btn-sm" href="' . e(url('procurement_print.php', ['id' => $p['id']])) . '">' . icon('download') . ' ดาวน์โหลดทั้งชุด (' . count($docs) . ' ฉบับ)</a>') ?>
+        <?php if ($missing): ?>
+            <div class="note warn" style="margin-bottom:12px">ยังไม่ได้ระบุ: <?= e(implode(', ', $missing)) ?> — เอกสารจะเว้นช่องว่างไว้ให้เติมเอง <?php if ($canEdit): ?><a href="<?= e(url('procurement_form.php', ['id' => $p['id']])) ?>">กรอกข้อมูล</a><?php endif; ?></div>
+        <?php endif; ?>
+        <div class="table-wrap"><table><tbody>
+            <?php $n = 0; foreach ($docs as $key => $label): $n++; ?>
+                <tr><td style="width:40px" class="code"><?= $n ?></td><td><?= icon('file') ?> <?= e($label) ?></td>
+                    <td class="actions"><a class="btn btn-sm" href="<?= e(url('procurement_print.php', ['id' => $p['id'], 'doc' => $key])) ?>"><?= icon('download') ?> Word</a></td></tr>
+            <?php endforeach; ?>
+        </tbody></table></div>
+        <p class="hint">เอกสารจัดรูปแบบตามระเบียบงานสารบรรณ (ครุฑ, ฟอนต์ <?= e(settings('doc_font') ?: 'TH SarabunIT๙') ?> 16 pt, ขอบ 3/2/2.5 ซม.) — เปิดแก้ไขต่อใน Microsoft Word ได้ทันที</p>
+    </div>
+
+    <div class="grid-2" style="margin-top:16px">
+        <div class="card">
+            <?= card_head('ข้อมูลทั่วไป', status_badge(procurement_statuses(), $p['status'])) ?>
+            <dl class="dl">
+                <dt>ประเภท</dt><dd><?= e(procurement_types()[$p['type']] ?? $p['type']) ?></dd>
+                <dt>เลขที่หนังสือ</dt><dd><?= e($p['doc_no']) ?></dd>
+                <dt>วันที่เอกสาร</dt><dd><?= e(thai_date($p['doc_date'])) ?> (ปีงบ <?= e($p['fiscal_year']) ?>)</dd>
+                <dt>เรื่อง</dt><dd><?= e($p['subject']) ?></dd>
+                <?php if ($p['repair_reason']): ?><dt>เหตุผลความจำเป็น</dt><dd><?= nl2br(e($p['repair_reason'])) ?></dd><?php endif; ?>
+                <?php if ($p['buy_reason']): ?><dt>เหตุผลความจำเป็น</dt><dd><?= nl2br(e($p['buy_reason'])) ?></dd><?php endif; ?>
+                <dt>วงเงิน</dt><dd><?= money($p['total_amount']) ?> บาท<?php if ($p['reference_price']): ?> (ราคากลาง <?= money($p['reference_price']) ?>)<?php endif; ?></dd>
+                <dt>กำหนดส่งมอบ</dt><dd><?= e(thai_date($p['due_date'])) ?></dd>
+                <dt>ผู้ขอ</dt><dd><?= e($p['requester_name']) ?></dd>
+                <?php if ($p['repair_detail']): ?><dt>บันทึกผล</dt><dd><?= nl2br(e($p['repair_detail'])) ?></dd><?php endif; ?>
+            </dl>
+        </div>
+        <div class="card">
+            <?= card_head('ผู้ขาย / ผู้รับจ้าง และผู้เกี่ยวข้อง') ?>
+            <dl class="dl">
+                <dt>ผู้ขาย/ผู้รับจ้าง</dt><dd><?= e($p['vendor_name'] ?: '-') ?><?php if ($p['vendor_address']): ?><br><span class="muted small"><?= e($p['vendor_address']) ?></span><?php endif; ?></dd>
+                <dt>ใบสั่งซื้อ/จ้าง</dt><dd><?= e($p['po_no'] ?: '-') ?> <?= $p['po_date'] ? '· ' . e(thai_date($p['po_date'])) : '' ?></dd>
+                <dt>ใบส่งของ/ใบเสร็จ</dt><dd><?= e($p['receipt_no'] ?: '-') ?> <?= $p['invoice_date'] ? '· ' . e(thai_date($p['invoice_date'])) : '' ?></dd>
+                <dt>เจ้าหน้าที่พัสดุ</dt><dd><?= e(user_name($p['supply_officer_id'])) ?></dd>
+                <dt>หัวหน้าเจ้าหน้าที่</dt><dd><?= e(user_name($p['head_officer_id'])) ?></dd>
+                <dt>ผู้มีอำนาจอนุมัติ</dt><dd><?= e(user_name($p['director_id'])) ?></dd>
+                <dt>หัวหน้าส่วนราชการ</dt><dd><?= e(user_name($p['chief_id'])) ?></dd>
+                <dt>ผู้ตรวจรับพัสดุ</dt><dd><?= e(implode(', ', array_filter([user_name($p['inspector_id']), $p['inspector2_id'] ? user_name($p['inspector2_id']) : '', $p['inspector3_id'] ? user_name($p['inspector3_id']) : '']))) ?></dd>
+            </dl>
+        </div>
+    </div>
+    <div class="card">
+        <?= card_head('รายการ') ?>
+        <div class="table-wrap"><table>
+            <thead><tr><th>#</th><th>รายการ</th><th class="num">จำนวน</th><th>หน่วย</th><th class="num">ราคา/หน่วย</th><th class="num">รวม</th></tr></thead>
+            <tbody>
+            <?php foreach ($p['items'] as $i => $it): ?>
+                <tr><td><?= $i + 1 ?></td><td><?= e($it['item_name']) ?><?php if ($it['spec'] || $it['asset_code']): ?><span class="sub"><?= e(trim($it['spec'] . ' ' . $it['asset_code'])) ?></span><?php endif; ?></td>
+                    <td class="num"><?= number_format($it['quantity']) ?></td><td><?= e($it['unit']) ?></td><td class="num"><?= money($it['unit_price']) ?></td><td class="num"><?= money($it['total_price']) ?></td></tr>
+            <?php endforeach; ?>
+            </tbody>
+            <tfoot><tr><td colspan="5" class="num"><b>รวมทั้งสิ้น (<?= e(baht_text($p['total_amount'])) ?>)</b></td><td class="num"><b><?= money($p['total_amount']) ?></b></td></tr></tfoot>
+        </table></div>
+    </div>
+    <?php
+    page_footer();
+    exit;
+}
+
+// =====================================================================
+// สร้าง / แก้ไข
+// =====================================================================
+$id = int_or_null(get('id', post('id')));
+$p = array_fill_keys(array_keys(proc_fields()), null);
+$p = array_merge($p, ['type' => isset(procurement_types()[get('type')]) ? get('type') : 'repair', 'doc_date' => date('Y-m-d'), 'requester_id' => uid(),
+    'status' => 'pending', 'items' => [], 'is_sme' => 0, 'is_local_made' => 1, 'budget_source' => settings('budget_default'),
+    'warranty' => 'รับประกันความชำรุดบกพร่องไม่น้อยกว่า 1 ปี', 'penalty_rate' => 'ร้อยละ 0.20 ต่อวัน ของราคาพัสดุที่ยังไม่ได้รับมอบ แต่ไม่ต่ำกว่าวันละ 100 บาท']);
+if (!$id && is_officer()) $p['supply_officer_id'] = uid();
+if ($id) {
+    $p = proc_load($id);
+    if (!$p || !($officer || ((int) $p['requester_id'] === uid() && in_array($p['status'], ['draft', 'pending'], true)))) {
+        flash('error', 'แก้ไขรายการนี้ไม่ได้');
+        redirect('procurement.php');
+    }
+}
+
+$errors = [];
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $p['type'] = isset(procurement_types()[post('type')]) ? post('type') : 'repair';
+    foreach (proc_fields() as $f => $def) {
+        $v = post($f);
+        switch ($def[0]) {
+            case 'text': $p[$f] = mb_substr((string) $v, 0, $def[1]); break;
+            case 'date': $p[$f] = date_or_null($v); break;
+            case 'money': $p[$f] = $v === '' ? null : money_or_zero($v); break;
+            case 'int': $p[$f] = int_or_null($v); break;
+            case 'flag': $p[$f] = $v === '1' ? 1 : 0; break;
         }
     }
-    $itemCols = $pdo->query("SHOW COLUMNS FROM procurement_items")->fetchAll(PDO::FETCH_COLUMN);
-    if (!in_array('unit', $itemCols)) {
-        $pdo->exec("ALTER TABLE procurement_items ADD COLUMN unit VARCHAR(50) NULL DEFAULT 'รายการ' AFTER quantity");
-    }
-    if (!in_array('spec_detail', $itemCols)) {
-        $pdo->exec("ALTER TABLE procurement_items ADD COLUMN spec_detail TEXT NULL DEFAULT NULL AFTER item_name");
-    }
-} catch (Exception $e) {
-}
+    if ($p['type'] === 'repair') $p['buy_reason'] = ''; else $p['repair_reason'] = '';
+    $requester = ($officer && int_or_null(post('requester_id'))) ? (int) post('requester_id') : ($id ? (int) $p['requester_id'] : uid());
+    $p['status'] = post('save_as') === 'draft' ? 'draft' : ($id && $p['status'] !== 'draft' ? $p['status'] : 'pending');
 
-$editId = intval($_GET['id'] ?? 0);
-$fromRequestId = intval($_GET['from_request'] ?? 0);
-$editData = null;
-$editItems = [];
-
-if ($editId > 0) {
-    $stmt = $pdo->prepare("SELECT * FROM procurements WHERE id = ?");
-    $stmt->execute([$editId]);
-    $editData = $stmt->fetch();
-    if ($editData) {
-        $stmtIt = $pdo->prepare("SELECT pi.*, a.asset_code FROM procurement_items pi LEFT JOIN assets a ON pi.asset_id = a.id WHERE pi.procurement_id = ? ORDER BY pi.id ASC");
-        $stmtIt->execute([$editId]);
-        $editItems = $stmtIt->fetchAll();
+    $items = [];
+    foreach ((array) ($_POST['item_name'] ?? []) as $i => $name) {
+        $name = mb_substr(trim((string) $name), 0, 255);
+        if ($name === '') continue;
+        $qty = max(1, (int) ($_POST['item_qty'][$i] ?? 1));
+        $price = money_or_zero($_POST['item_price'][$i] ?? 0);
+        $items[] = ['asset_id' => int_or_null($_POST['item_asset_id'][$i] ?? null), 'item_name' => $name, 'quantity' => $qty,
+            'unit' => mb_substr(trim((string) ($_POST['item_unit'][$i] ?? '')), 0, 50), 'spec' => mb_substr(trim((string) ($_POST['item_spec'][$i] ?? '')), 0, 2000),
+            'unit_price' => $price, 'total_price' => round($qty * $price, 2)];
     }
-}
+    $p['items'] = $items;
 
-$fromRequest = null;
-if (!$editData && $fromRequestId > 0) {
-    try {
-        $stmtReq = $pdo->prepare("SELECT sr.*, u.full_name as user_name, u.department, tv.type_volume as unit_name
-                                  FROM service_requests sr
-                                  LEFT JOIN users u ON sr.user_id = u.id
-                                  LEFT JOIN type_volume tv ON sr.type_asset = tv.id
-                                  WHERE sr.id = ?");
-        $stmtReq->execute([$fromRequestId]);
-        $fromRequest = $stmtReq->fetch();
-    } catch (Exception $e) {
-    }
-}
+    if ($p['doc_no'] === '') $errors[] = 'กรุณากรอกเลขที่หนังสือ';
+    if (!$p['doc_date']) $errors[] = 'กรุณาระบุวันที่เอกสาร';
+    if ($p['subject'] === '') $errors[] = 'กรุณากรอกเรื่อง';
+    if (!$items) $errors[] = 'กรุณาเพิ่มรายการอย่างน้อย 1 รายการ';
 
-$type = $editData['type'] ?? ($fromRequest ? ($fromRequest['request_type'] === 'repair' ? 'repair' : 'credit') : ($_GET['type'] ?? 'repair'));
-$pageTitle = $editData ? 'แก้ไขรายการจัดซื้อ/จัดจ้าง' : 'สร้างรายการจัดซื้อ/จัดจ้าง';
-
-// Agency name
-$courtName = 'ศาลจังหวัดอุดรธานี';
-try {
-    $st = $pdo->query("SELECT agency_name FROM system_settings WHERE id = 1")->fetch();
-    if (!empty($st['agency_name'])) {
-        $courtName = trim($st['agency_name']);
-    }
-} catch (Exception $e) {
-}
-
-// Get active users for officer roles
-$users = $pdo->query("SELECT id, full_name, position, position_level, department, role FROM users WHERE status = 1 ORDER BY full_name")->fetchAll();
-
-// Determine default officer IDs when creating a new record
-$defaultSupplyId = null;
-$defaultHeadOfficerId = null;
-$defaultDirectorId = null;
-foreach ($users as $u) {
-    if ($defaultSupplyId === null && $u['role'] === 'supply_officer') {
-        $defaultSupplyId = $u['id'];
-    }
-    if ($defaultDirectorId === null && $u['role'] === 'director') {
-        $defaultDirectorId = $u['id'];
-    }
-    if ($defaultHeadOfficerId === null && $u['role'] === 'department_head' && strpos($u['department'] ?? '', 'คลัง') !== false) {
-        $defaultHeadOfficerId = $u['id'];
-    }
-}
-
-// Suggest next doc_no for new record
-$currentFiscalYear = $editData['fiscal_year'] ?? (date('Y') + 543);
-$suggestedDocNo = '';
-if (!$editData) {
-    $stmtNos = $pdo->prepare("SELECT doc_no FROM procurements WHERE fiscal_year = ? ORDER BY id DESC LIMIT 50");
-    $stmtNos->execute([$currentFiscalYear]);
-    $maxNum = 0;
-    foreach ($stmtNos->fetchAll(PDO::FETCH_COLUMN) as $dNo) {
-        if (preg_match('/^(\d+)\//', trim($dNo), $m)) {
-            $n = intval($m[1]);
-            if ($n > $maxNum) {
-                $maxNum = $n;
+    if (!$errors) {
+        $total = array_sum(array_column($items, 'total_price'));
+        $cols = ['type', 'fiscal_year', 'requester_id', 'total_amount', 'status'];
+        $vals = [$p['type'], (string) fiscal_year_of($p['doc_date']), $requester, $total, $p['status']];
+        foreach (proc_fields() as $f => $def) {
+            $cols[] = $f;
+            $v = $p[$f];
+            $vals[] = ($def[0] === 'text' && $v === '') ? null : $v;
+        }
+        $pdo->beginTransaction();
+        if ($id) {
+            $set = implode(', ', array_map(function ($c) { return "$c = ?"; }, $cols));
+            $pdo->prepare("UPDATE procurements SET $set WHERE id = ?")->execute(array_merge($vals, [$id]));
+            $pdo->prepare('DELETE FROM procurement_items WHERE procurement_id = ?')->execute([$id]);
+        } else {
+            $pdo->prepare('INSERT INTO procurements (' . implode(', ', $cols) . ') VALUES (' . implode(', ', array_fill(0, count($cols), '?')) . ')')->execute($vals);
+            $id = (int) $pdo->lastInsertId();
+        }
+        $ins = $pdo->prepare('INSERT INTO procurement_items (procurement_id, asset_id, item_name, quantity, unit, spec, unit_price, total_price) VALUES (?,?,?,?,?,?,?,?)');
+        foreach ($items as $it) {
+            $ins->execute([$id, $it['asset_id'], $it['item_name'], $it['quantity'], $it['unit'] ?: null, $it['spec'] ?: null, $it['unit_price'], $it['total_price']]);
+            if ($p['type'] === 'repair' && $it['asset_id']) {
+                $pdo->prepare("UPDATE assets SET status = 'damaged' WHERE id = ? AND status = 'active'")->execute([$it['asset_id']]);
             }
         }
+        $pdo->commit();
+        log_activity(uid(), 'procurement_save', "บันทึกรายการจัดซื้อ/จ้าง {$p['doc_no']}");
+        if ($p['status'] === 'pending' && !$officer) {
+            notify_officers('รายการจัดซื้อ/จัดจ้างใหม่', "{$p['doc_no']} {$p['subject']}", 'procurement_form.php?view=' . $id);
+        }
+        flash('success', 'บันทึกเรียบร้อย — ดาวน์โหลดเอกสาร Word ได้ที่หน้านี้');
+        redirect('procurement_form.php', ['view' => $id]);
     }
-    $suggestedDocNo = ($maxNum + 1) . '/' . $currentFiscalYear;
 }
 
-// Units list from type_volume
-$unitList = ['รายการ', 'งาน', 'ชิ้น', 'อัน', 'เครื่อง', 'ชุด', 'กล่อง', 'รีม', 'ตลับ', 'หลอด', 'แผ่น', 'เล่ม', 'แฟ้ม', 'แพ็ก', 'ถุง', 'ขวด', 'ม้วน'];
-try {
-    $dbUnits = $pdo->query("SELECT DISTINCT type_volume FROM type_volume ORDER BY type_volume")->fetchAll(PDO::FETCH_COLUMN);
-    if (!empty($dbUnits)) {
-        $unitList = array_unique(array_merge(['รายการ', 'งาน'], $dbUnits));
-    }
-} catch (Exception $e) {
-}
+$users = $pdo->query("SELECT id, CONCAT(full_name, CASE WHEN position IS NULL OR position = '' THEN '' ELSE CONCAT(' — ', position) END) FROM users WHERE status = 1 ORDER BY full_name")->fetchAll(PDO::FETCH_KEY_PAIR);
+$vendors = $pdo->query("SELECT DISTINCT vendor_name FROM procurements WHERE vendor_name IS NOT NULL AND vendor_name <> '' ORDER BY vendor_name")->fetchAll(PDO::FETCH_COLUMN);
+$units = [];
+try { $units = $pdo->query('SELECT type_volume FROM type_volume ORDER BY type_volume')->fetchAll(PDO::FETCH_COLUMN); } catch (Throwable $e) { }
+$type = $p['type'];
+if (!$p['items']) $p['items'] = [['asset_id' => null, 'asset_code' => '', 'item_name' => '', 'quantity' => 1, 'unit' => '', 'spec' => '', 'unit_price' => '']];
 
-include 'includes/header.php';
-include 'includes/sidebar.php';
+page_header(($id ? 'แก้ไข: ' : '') . (procurement_types()[$type] ?? ''), 'procurement', 'จัดซื้อ / จัดจ้าง');
+$assetApi = url('api.php', ['action' => 'asset_search']);
+$f = function ($k) use ($p) { return e($p[$k] ?? ''); };
+$itemRow = function ($it) use ($assetApi) {
+    return '<tr>
+        <td><div class="ac-wrap"><input name="item_name[]" value="' . e($it['item_name']) . '" placeholder="ชื่อรายการ หรือพิมพ์เพื่อค้นหาครุภัณฑ์" data-asset-search data-asset-name data-api="' . e($assetApi) . '" autocomplete="off">
+            <input type="hidden" name="item_asset_id[]" value="' . e($it['asset_id']) . '" data-asset-id></div>
+            <input name="item_spec[]" value="' . e($it['spec'] ?? '') . '" placeholder="รายละเอียด/สเปก (ถ้ามี)" style="margin-top:4px;min-height:30px;font-size:14px"></td>
+        <td><input type="number" name="item_qty[]" min="1" value="' . e($it['quantity']) . '" data-qty></td>
+        <td><input name="item_unit[]" value="' . e($it['unit'] ?? '') . '" list="dl-units" placeholder="หน่วย"></td>
+        <td><input name="item_price[]" inputmode="decimal" value="' . e($it['unit_price']) . '" data-price></td>
+        <td class="num" data-line-total>0.00</td>
+        <td><button class="btn btn-sm btn-danger" type="button" data-remove-row title="ลบแถว">×</button></td>
+    </tr>';
+};
 ?>
+<?php if ($errors): ?><div class="flash flash-error"><?= icon('alert') ?><span><?= implode('<br>', array_map('e', $errors)) ?></span></div><?php endif; ?>
 
-<!-- Breadcrumb -->
-<nav class="flex mb-4" aria-label="Breadcrumb">
-    <ol class="inline-flex items-center space-x-1 md:space-x-3">
-        <li class="inline-flex items-center">
-            <a href="procurement.php" class="inline-flex items-center text-sm font-medium text-gray-700 hover:text-blue-900">
-                <i class="fas fa-shopping-cart mr-2"></i> ระบบจัดซื้อ/จัดจ้าง
-            </a>
-        </li>
-        <li>
-            <div class="flex items-center">
-                <i class="fas fa-chevron-right text-gray-400 mx-2"></i>
-                <span class="text-sm font-medium text-gray-500"><?= $editData ? 'แก้ไขรายการ #' . htmlspecialchars($editData['doc_no']) : 'สร้างเอกสารจัดซื้อ/จัดจ้างใหม่' ?></span>
-            </div>
-        </li>
-    </ol>
-</nav>
+<form method="post">
+    <?= csrf_field() ?>
+    <?php if ($id): ?><input type="hidden" name="id" value="<?= (int) $id ?>"><?php endif; ?>
 
-<div class="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
-    <div>
-        <h1 class="text-2xl md:text-3xl font-extrabold text-gray-800 flex items-center gap-3">
-            <span class="w-11 h-11 rounded-xl bg-gradient-to-br from-blue-900 to-blue-700 flex items-center justify-center text-white shadow-lg">
-                <i class="fas fa-file-word text-xl"></i>
-            </span>
-            <?= $editData ? 'แก้ไขข้อมูลการจัดซื้อ/จัดจ้าง' : 'สร้างชุดเอกสารจัดซื้อจัดจ้างภาครัฐ' ?>
-        </h1>
-        <p class="text-gray-500 text-sm mt-1 ml-14">
-            รองรับระเบียบกระทรวงการคลังว่าด้วยการจัดซื้อจัดจ้างและการบริหารพัสดุภาครัฐ พ.ศ. 2560 พร้อมส่งออกไฟล์ Word (.docx)
-        </p>
-    </div>
-    <?php if (!$editData): ?>
-        <div>
-            <button type="button" onclick="openImportRequestModal()"
-                class="bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 px-4 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 shadow-sm transition">
-                <i class="fas fa-file-import text-amber-600"></i> ดึงข้อมูลจากใบแจ้งซ่อม/คำขอซื้อ
-            </button>
-        </div>
-    <?php endif; ?>
-</div>
-
-<?php if ($fromRequest): ?>
-    <div class="bg-amber-50 border-l-4 border-amber-500 p-4 rounded-r-xl mb-6 flex items-center justify-between">
-        <div class="flex items-center gap-3">
-            <i class="fas fa-link text-amber-600 text-lg"></i>
-            <div>
-                <p class="text-sm font-bold text-amber-900">ดึงข้อมูลจากคำขอแจ้งซ่อม/ขอซื้อ #<?= $fromRequest['id'] ?> ของ <?= htmlspecialchars($fromRequest['user_name'] ?? '') ?></p>
-                <p class="text-xs text-amber-700">รายการ: <?= htmlspecialchars($fromRequest['asset_name'] ?? '') ?> <?= htmlspecialchars($fromRequest['asset_description'] ?? '') ?></p>
-            </div>
-        </div>
-        <a href="procurement_form.php?type=<?= $type ?>" class="text-xs text-amber-800 underline hover:font-bold">ยกเลิกการเชื่อมโยง</a>
-    </div>
-<?php endif; ?>
-
-<!-- Type Selector -->
-<div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-    <?php
-    $typeCards = [
-        'repair' => [
-            'title' => 'จ้างซ่อมแซม (วิธีเฉพาะเจาะจง)',
-            'desc' => 'รายงานขอจ้างซ่อมครุภัณฑ์ + ตาราง ป.ป.ช. + ผลพิจารณา + ใบตรวจรับ + เบิกจ่าย',
-            'icon' => 'fas fa-tools',
-            'border' => 'border-orange-500',
-            'bgIcon' => 'bg-orange-100 text-orange-600'
-        ],
-        'credit' => [
-            'title' => 'จัดซื้อพัสดุ (เครดิต / เฉพาะเจาะจง)',
-            'desc' => 'รายงานขอซื้อ (ข้อ 22) + ตาราง ป.ป.ช. + ผลพิจารณา (ข้อ 79) + ใบตรวจรับ + เบิกจ่าย',
-            'icon' => 'fas fa-file-invoice',
-            'border' => 'border-blue-600',
-            'bgIcon' => 'bg-blue-100 text-blue-600'
-        ],
-        'cash' => [
-            'title' => 'จัดซื้อด้วยเงินสด / เงินทดรองราชการ',
-            'desc' => 'ขออนุมัติจัดซื้อและจ่ายเงินทดรองราชการ + ขอบเขตงาน + ขออนุมัติเบิกเงินคืนทดรองฯ',
-            'icon' => 'fas fa-money-bill-wave',
-            'border' => 'border-green-600',
-            'bgIcon' => 'bg-green-100 text-green-600'
-        ]
-    ];
-    foreach ($typeCards as $k => $card):
-        $isActive = ($type === $k);
-        $href = $editData ? "javascript:switchType('{$k}')" : "?type={$k}";
-    ?>
-        <a href="<?= $href ?>" id="typeCard_<?= $k ?>" onclick="switchType('<?= $k ?>'); return false;"
-            class="type-card relative group p-5 rounded-2xl border-2 transition-all duration-200 cursor-pointer <?= $isActive ? $card['border'] . ' bg-white shadow-lg scale-[1.01]' : 'border-gray-200 bg-gray-50 hover:bg-white hover:shadow-md' ?>">
-            <div class="type-check absolute top-4 right-4 items-center justify-center w-6 h-6 rounded-full bg-blue-900 text-white <?= $isActive ? 'flex' : 'hidden' ?>">
-                <i class="fas fa-check text-xs"></i>
-            </div>
-            <div class="flex items-center gap-3 mb-2">
-                <div class="w-11 h-11 rounded-xl flex items-center justify-center <?= $card['bgIcon'] ?>">
-                    <i class="<?= $card['icon'] ?> text-lg"></i>
-                </div>
-                <h3 class="font-bold text-base text-gray-800"><?= $card['title'] ?></h3>
-            </div>
-            <p class="text-xs text-gray-500 leading-relaxed"><?= $card['desc'] ?></p>
-        </a>
-    <?php endforeach; ?>
-</div>
-
-<form id="procurementForm" class="space-y-6 pb-20">
-    <input type="hidden" name="id" id="proc_id" value="<?= $editId ?>">
-    <input type="hidden" name="type" id="proc_type" value="<?= htmlspecialchars($type) ?>">
-    <input type="hidden" name="service_request_id" id="service_request_id" value="<?= $editData['service_request_id'] ?? ($fromRequest['id'] ?? '') ?>">
-
-    <!-- Section 1: ข้อมูลหนังสือราชการและเหตุผลความจำเป็น -->
-    <div class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
-        <div class="px-6 py-4 border-b border-gray-200 flex flex-wrap items-center justify-between gap-2 bg-gray-50/60">
-            <div class="flex items-center gap-3">
-                <div class="w-9 h-9 rounded-lg bg-blue-100 flex items-center justify-center text-blue-900">
-                    <i class="fas fa-book-open"></i>
-                </div>
-                <div>
-                    <h2 class="font-bold text-base text-gray-800">1. ข้อมูลหนังสือราชการ (บันทึกข้อความ)</h2>
-                    <p class="text-xs text-gray-500">ระบุเลขที่หนังสือ วันที่ เรื่อง เหตุผลความจำเป็น และแหล่งเงินงบประมาณ</p>
-                </div>
-            </div>
-            <div class="flex items-center gap-2">
-                <span class="text-xs font-semibold text-gray-500">สถานะรายการ:</span>
-                <select name="status" id="proc_status" class="border border-gray-300 rounded-lg px-3 py-1.5 text-xs font-bold text-gray-700 bg-white">
-                    <?php
-                    $curStatus = $editData['status'] ?? 'pending';
-                    $statuses = [
-                        'draft' => 'ร่างเอกสาร (Draft)',
-                        'pending' => 'รออนุมัติ / กำลังดำเนินการ',
-                        'approved' => 'อนุมัติสั่งซื้อ/สั่งจ้างแล้ว',
-                        'completed' => 'ตรวจรับและเบิกจ่ายเสร็จสิ้น',
-                        'cancelled' => 'ยกเลิก'
-                    ];
-                    foreach ($statuses as $stKey => $stLabel):
-                    ?>
-                        <option value="<?= $stKey ?>" <?= $curStatus === $stKey ? 'selected' : '' ?>><?= $stLabel ?></option>
-                    <?php endforeach; ?>
-                </select>
-            </div>
-        </div>
-
-        <div class="p-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
-            <div>
-                <label class="block text-xs font-bold text-gray-700 mb-1">เลขที่หนังสือ (ที่) <span class="text-red-500">*</span></label>
-                <div class="flex gap-1.5">
-                    <input type="text" name="doc_no" id="doc_no" required
-                        value="<?= htmlspecialchars($editData['doc_no'] ?? $suggestedDocNo) ?>"
-                        class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm font-mono font-bold text-blue-900 focus:border-blue-900 focus:outline-none"
-                        placeholder="เช่น 71/2569">
-                    <button type="button" onclick="fetchNextDocNo()" title="รันเลขที่หนังสือถัดไป"
-                        class="px-3 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg text-xs font-bold whitespace-nowrap">
-                        <i class="fas fa-sync-alt"></i>
-                    </button>
-                </div>
-            </div>
-
-            <div>
-                <label class="block text-xs font-bold text-gray-700 mb-1">ปีงบประมาณ (พ.ศ.) <span class="text-red-500">*</span></label>
-                <input type="text" name="fiscal_year" id="fiscal_year" required
-                    value="<?= htmlspecialchars($currentFiscalYear) ?>"
-                    class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm font-bold text-gray-800 focus:border-blue-900 focus:outline-none">
-            </div>
-
-            <div>
-                <label class="block text-xs font-bold text-gray-700 mb-1">วันที่รายงานขอซื้อ/ขอจ้าง <span class="text-red-500">*</span></label>
-                <input type="text" name="doc_date" id="doc_date" required
-                    value="<?= htmlspecialchars($editData['doc_date'] ?? date('Y-m-d')) ?>"
-                    class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-800 bg-white focus:border-blue-900 focus:outline-none">
-            </div>
-
-            <div>
-                <label class="block text-xs font-bold text-gray-700 mb-1">กำหนดส่งมอบ / วันที่ตรวจรับ</label>
-                <input type="text" name="delivery_date" id="delivery_date"
-                    value="<?= htmlspecialchars($editData['delivery_date'] ?? ($editData['doc_date'] ?? date('Y-m-d'))) ?>"
-                    class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-800 bg-white focus:border-blue-900 focus:outline-none">
-            </div>
-
-            <div class="md:col-span-2 lg:col-span-4">
-                <div class="flex items-center justify-between mb-1">
-                    <label class="block text-xs font-bold text-gray-700">เรื่อง (Subject) <span class="text-red-500">*</span></label>
-                    <div class="flex flex-wrap gap-1 text-xs">
-                        <button type="button" onclick="setSubjectPrefix('ขออนุมัติจ้างซ่อมแซม')" class="px-2 py-0.5 bg-orange-50 text-orange-700 rounded hover:bg-orange-100">+ ขออนุมัติจ้างซ่อมแซม...</button>
-                        <button type="button" onclick="setSubjectPrefix('รายงานขออนุมัติจัดซื้อวัสดุสำนักงานและแบบพิมพ์')" class="px-2 py-0.5 bg-blue-50 text-blue-700 rounded hover:bg-blue-100">+ รายงานขออนุมัติจัดซื้อวัสดุ...</button>
-                        <button type="button" onclick="setSubjectPrefix('ขออนุมัติจัดซื้อและขออนุมัติจ่ายเงินทดรองราชการ')" class="px-2 py-0.5 bg-green-50 text-green-700 rounded hover:bg-green-100">+ ขออนุมัติจัดซื้อ (เงินทดรองฯ)...</button>
-                    </div>
-                </div>
-                <?php
-                $defaultSubj = $editData['subject'] ?? '';
-                if ($defaultSubj === '') {
-                    if ($fromRequest) {
-                        $defaultSubj = ($type === 'repair' ? 'ขออนุมัติจ้างซ่อมแซม' : 'รายงานขออนุมัติจัดซื้อ') . trim($fromRequest['asset_name'] ?? '');
-                    } else {
-                        $defaultSubj = ($type === 'repair')
-                            ? 'ขออนุมัติจ้างซ่อมแซมครุภัณฑ์'
-                            : ($type === 'credit' ? 'รายงานขออนุมัติจัดซื้อวัสดุสำนักงานและแบบพิมพ์' : 'ขออนุมัติจัดซื้อและขออนุมัติจ่ายเงินทดรองราชการ');
-                    }
-                }
-                ?>
-                <input type="text" name="subject" id="subject" required
-                    value="<?= htmlspecialchars($defaultSubj) ?>"
-                    class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm font-medium text-gray-800 focus:border-blue-900 focus:outline-none"
-                    placeholder="ระบุชื่อเรื่องในบันทึกข้อความ...">
-            </div>
-
-            <!-- เหตุผลและความจำเป็น -->
-            <div class="md:col-span-2 lg:col-span-4">
-                <div class="flex items-center justify-between mb-1">
-                    <label class="block text-xs font-bold text-gray-700" id="reasonLabel">
-                        <?= $type === 'repair' ? '1. เหตุผลและความจำเป็น / สาเหตุอาการชำรุดที่ต้องจ้างซ่อม' : '1. เหตุผลและความจำเป็นในการจัดซื้อ' ?>
-                        <span class="text-red-500">*</span>
-                    </label>
-                    <div class="flex flex-wrap gap-1 text-xs">
-                        <button type="button" onclick="insertReasonTemplate('supply')" class="px-2 py-0.5 bg-blue-50 text-blue-700 rounded hover:bg-blue-100">
-                            <i class="fas fa-magic mr-1"></i>เทมเพลตวัสดุสำนักงานไม่เพียงพอ
-                        </button>
-                        <button type="button" onclick="insertReasonTemplate('repair')" class="px-2 py-0.5 bg-orange-50 text-orange-700 rounded hover:bg-orange-100">
-                            <i class="fas fa-magic mr-1"></i>เทมเพลตครุภัณฑ์ชำรุดเสียหาย
-                        </button>
-                        <button type="button" onclick="insertReasonTemplate('building')" class="px-2 py-0.5 bg-green-50 text-green-700 rounded hover:bg-green-100">
-                            <i class="fas fa-magic mr-1"></i>เทมเพลตซ่อมบำรุงอาคารสถานที่
-                        </button>
-                    </div>
-                </div>
-                <?php
-                $reasonVal = '';
-                if ($editData) {
-                    $reasonVal = ($editData['type'] === 'repair') ? ($editData['repair_reason'] ?: $editData['buy_reason']) : ($editData['buy_reason'] ?: $editData['repair_reason']);
-                } elseif ($fromRequest) {
-                    $reasonVal = trim(($fromRequest['details'] ?? '') . ' ' . ($fromRequest['details_buy'] ?? ''));
-                }
-                ?>
-                <textarea name="reason_text" id="reason_text" rows="3" required
-                    class="w-full border border-gray-300 rounded-lg p-3 text-sm text-gray-800 focus:border-blue-900 focus:outline-none leading-relaxed"
-                    placeholder="ระบุเหตุผลความจำเป็น หรืออาการชำรุด เพื่อนำไปแสดงในรายงานขอซื้อ/ขอจ้าง ข้อ 1..."><?= htmlspecialchars($reasonVal ?? '') ?></textarea>
-            </div>
-
-            <!-- แหล่งเงินงบประมาณ -->
-            <div class="md:col-span-2 lg:col-span-4">
-                <div class="flex items-center justify-between mb-1">
-                    <label class="block text-xs font-bold text-gray-700">แหล่งเงินงบประมาณ / แผนงาน (แสดงในรายงานขอซื้อ/ขอจ้าง ข้อ 4)</label>
-                    <button type="button" onclick="document.getElementById('budget_source').value = 'เงินงบประมาณประจำปีงบประมาณ พ.ศ. ' + document.getElementById('fiscal_year').value + ' ค่าใช้จ่ายด้านบริหารจัดการกิจกรรมสนับสนุนการพิจารณาพิพากษา'"
-                        class="text-xs text-blue-700 hover:underline">ใช้ข้อความมาตรฐานศาล</button>
-                </div>
-                <input type="text" name="budget_source" id="budget_source"
-                    value="<?= htmlspecialchars($editData['budget_source'] ?? "เงินงบประมาณประจำปีงบประมาณ พ.ศ. {$currentFiscalYear} ค่าใช้จ่ายด้านบริหารจัดการกิจกรรมสนับสนุนการพิจารณาพิพากษา") ?>"
-                    class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-800 focus:border-blue-900 focus:outline-none">
-            </div>
+    <div class="card">
+        <?= card_head('1. ข้อมูลทั่วไป (รายงานขอซื้อ/ขอจ้าง)') ?>
+        <div class="form-grid cols-3">
+            <label>ประเภท <select name="type"><?= options(procurement_types(), $type) ?></select></label>
+            <label>เลขที่หนังสือ <span class="req">*</span><input name="doc_no" value="<?= $f('doc_no') ?>" required maxlength="50" placeholder="เช่น 86/2569"></label>
+            <label>วันที่เอกสาร <span class="req">*</span><input type="date" name="doc_date" value="<?= $f('doc_date') ?>" required></label>
+            <label class="full">เรื่อง <span class="req">*</span><input name="subject" value="<?= $f('subject') ?>" required maxlength="255" placeholder="เช่น ขออนุมัติจ้างซ่อมแซมเครื่องคอมพิวเตอร์ / รายงานขอซื้อวัสดุสำนักงาน"></label>
+            <label class="full" data-show-when="type=repair">เหตุผลและความจำเป็น / อาการชำรุด<textarea name="repair_reason" rows="3"><?= $f('repair_reason') ?></textarea></label>
+            <label class="full" data-show-when="type=credit,cash">เหตุผลและความจำเป็น<textarea name="buy_reason" rows="3"><?= $f('buy_reason') ?></textarea></label>
+            <label class="full">รายละเอียดของพัสดุ / ขอบเขตงาน <span class="hint" style="display:inline">(เว้นว่าง = ใช้รายการด้านล่าง)</span><textarea name="spec_detail" rows="2"><?= $f('spec_detail') ?></textarea></label>
+            <label class="full">แหล่งเงิน / วงเงินงบประมาณ<input name="budget_source" value="<?= $f('budget_source') ?>" maxlength="255" placeholder="เช่น เงินงบประมาณประจำปีงบประมาณ พ.ศ. 2569 ค่าใช้จ่ายด้านบริหารจัดการ"></label>
+            <label>ราคากลาง (บาท) <span class="hint" style="display:inline">(ว่าง = เท่ากับวงเงิน)</span><input name="reference_price" inputmode="decimal" value="<?= $f('reference_price') ?>"></label>
+            <label>แหล่งที่มาของราคากลาง<input name="reference_source" value="<?= $f('reference_source') ?>" maxlength="255" placeholder="เช่น การสืบราคาจากท้องตลาด"></label>
+            <label>กำหนดส่งมอบภายในวันที่<input type="date" name="due_date" value="<?= $f('due_date') ?>"></label>
+            <?php if ($officer): ?><label>ผู้ขอ<select name="requester_id"><?= options($users, $p['requester_id']) ?></select></label><?php endif; ?>
         </div>
     </div>
 
-    <!-- Section 2: ข้อมูลผู้ขาย/ผู้รับจ้าง และใบส่งของ/ใบกำกับภาษี -->
-    <div class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
-        <div class="px-6 py-4 border-b border-gray-200 flex items-center gap-3 bg-gray-50/60">
-            <div class="w-9 h-9 rounded-lg bg-purple-100 flex items-center justify-center text-purple-800">
-                <i class="fas fa-store"></i>
-            </div>
-            <div>
-                <h2 class="font-bold text-base text-gray-800">2. ข้อมูลผู้ขาย / ผู้รับจ้าง และหลักฐานการส่งมอบงาน</h2>
-                <p class="text-xs text-gray-500">ใช้แสดงในตาราง ป.ป.ช. (แหล่งที่มาของราคากลาง), รายงานผลการพิจารณา (ข้อ 79), ใบตรวจรับ และขออนุมัติเบิกจ่าย</p>
-            </div>
+    <div class="card">
+        <?= card_head('2. รายการพัสดุ / ครุภัณฑ์', '<button class="btn btn-sm" type="button" data-add-row="tpl-item" data-target="items">' . icon('plus') . ' เพิ่มรายการ</button>') ?>
+        <p class="hint" style="margin-top:-6px">งานซ่อม: พิมพ์รหัสหรือชื่อเพื่อเลือกครุภัณฑ์ในระบบ ระบบจะตั้งสถานะเป็น "ชำรุด/ส่งซ่อม" และคืนสถานะเมื่องานเสร็จ</p>
+        <div class="table-wrap" data-calc>
+            <table>
+                <thead><tr><th style="min-width:280px">รายการ</th><th style="width:100px">จำนวน</th><th style="width:110px">หน่วย</th><th style="width:140px">ราคา/หน่วย</th><th class="num" style="width:120px">รวม</th><th style="width:46px"></th></tr></thead>
+                <tbody id="items"><?php foreach ($p['items'] as $it) echo $itemRow($it); ?></tbody>
+                <tfoot><tr><td colspan="4" class="num"><b>รวมทั้งสิ้น (บาท)</b></td><td class="num"><b data-grand-total>0.00</b></td><td></td></tr></tfoot>
+            </table>
         </div>
+        <template id="tpl-item"><?= $itemRow(['asset_id' => null, 'item_name' => '', 'quantity' => 1, 'unit' => '', 'spec' => '', 'unit_price' => '']) ?></template>
+        <datalist id="dl-units"><?php foreach ($units as $u): ?><option value="<?= e($u) ?>"><?php endforeach; ?></datalist>
+    </div>
 
-        <div class="p-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
-            <div class="lg:col-span-2">
-                <label class="block text-xs font-bold text-gray-700 mb-1">ชื่อร้านค้า / บริษัท / ผู้รับจ้าง (แหล่งที่มาของราคากลาง)</label>
-                <input type="text" name="vendor_name" id="vendor_name"
-                    value="<?= htmlspecialchars($editData['vendor_name'] ?? '') ?>"
-                    class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-800 focus:border-blue-900 focus:outline-none"
-                    placeholder="เช่น บริษัท นิวง่วนแสงไทย 2003 จำกัด หรือ หจก. ...">
-            </div>
+    <div class="card">
+        <?= card_head('3. ผู้ขาย / ผู้รับจ้าง และเงื่อนไข') ?>
+        <div class="form-grid cols-3">
+            <label class="full">ชื่อผู้ขาย / ผู้รับจ้าง<input name="vendor_name" value="<?= $f('vendor_name') ?>" list="dl-vendors" maxlength="255" placeholder="เช่น ห้างหุ้นส่วนจำกัด ..."></label>
+            <label class="full">ที่อยู่<input name="vendor_address" value="<?= $f('vendor_address') ?>" maxlength="500"></label>
+            <label>เลขประจำตัวผู้เสียภาษี<input name="vendor_tax_id" value="<?= $f('vendor_tax_id') ?>" maxlength="20" inputmode="numeric"></label>
+            <label>โทรศัพท์<input name="vendor_phone" value="<?= $f('vendor_phone') ?>" maxlength="50"></label>
+            <label>ประเภทผู้ประกอบการ<select name="is_sme"><?= options(['0' => 'ไม่เป็น SMEs', '1' => 'เป็น SMEs'], (string) (int) $p['is_sme']) ?></select></label>
+            <label>การรับประกัน<input name="warranty" value="<?= $f('warranty') ?>" maxlength="255"></label>
+            <label>อัตราค่าปรับ<input name="penalty_rate" value="<?= $f('penalty_rate') ?>" maxlength="100"></label>
+            <label>แหล่งผลิตพัสดุ<select name="is_local_made"><?= options(['1' => 'ผลิตภายในประเทศ', '0' => 'ผลิต/นำเข้าจากต่างประเทศ'], (string) (int) $p['is_local_made']) ?></select></label>
+        </div>
+        <datalist id="dl-vendors"><?php foreach ($vendors as $v): ?><option value="<?= e($v) ?>"><?php endforeach; ?></datalist>
+    </div>
 
-            <div class="lg:col-span-2">
-                <label class="block text-xs font-bold text-gray-700 mb-1">ที่อยู่ร้านค้า/ผู้รับจ้าง (แสดงในรายงานผลการพิจารณา ข้อ 79)</label>
-                <input type="text" name="vendor_address" id="vendor_address"
-                    value="<?= htmlspecialchars($editData['vendor_address'] ?? '') ?>"
-                    class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-800 focus:border-blue-900 focus:outline-none"
-                    placeholder="เช่น 88/8 หมู่ 6 ตำบลหมากแข้ง อำเภอเมือง จังหวัดอุดรธานี">
-            </div>
-
-            <div class="lg:col-span-2">
-                <label class="block text-xs font-bold text-gray-700 mb-1">เลขที่ใบส่งของ / ใบกำกับภาษี / ใบแจ้งหนี้ / ใบเสร็จรับเงิน</label>
-                <input type="text" name="receipt_no" id="receipt_no"
-                    value="<?= htmlspecialchars($editData['receipt_no'] ?? '') ?>"
-                    class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-800 focus:border-blue-900 focus:outline-none"
-                    placeholder="เช่น IC-ST2-69-0000279 หรือ 69/0011 (เว้นว่างไว้กรอกภายหลังเมื่อตรวจรับได้)">
-            </div>
-
-            <div class="lg:col-span-2">
-                <label class="block text-xs font-bold text-gray-700 mb-1">วันที่ใบส่งของ / วันที่ตรวจรับพัสดุ</label>
-                <input type="text" name="inspect_date" id="inspect_date"
-                    value="<?= htmlspecialchars($editData['inspect_date'] ?? ($editData['delivery_date'] ?? date('Y-m-d'))) ?>"
-                    class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-800 bg-white focus:border-blue-900 focus:outline-none">
-            </div>
+    <div class="card">
+        <?= card_head('4. ผู้ลงนามและผู้ตรวจรับพัสดุ') ?>
+        <div class="form-grid">
+            <label>เจ้าหน้าที่พัสดุ (ผู้เสนอ)<select name="supply_officer_id"><?= options($users, $p['supply_officer_id'], '— เลือก —') ?></select></label>
+            <label>หัวหน้าเจ้าหน้าที่ (ผู้กลั่นกรอง)<select name="head_officer_id"><?= options($users, $p['head_officer_id'], '— เลือก —') ?></select></label>
+            <label>ผู้มีอำนาจอนุมัติ<select name="director_id"><?= options($users, $p['director_id'], '— เลือก —') ?></select></label>
+            <label>หัวหน้าส่วนราชการ (ผู้ให้ความเห็นชอบ)<select name="chief_id"><?= options($users, $p['chief_id'], '— ไม่มี —') ?></select></label>
+            <label data-show-when="type=repair,credit">ผู้ตรวจรับพัสดุ / ประธานกรรมการ<select name="inspector_id"><?= options($users, $p['inspector_id'], '— เลือก —') ?></select></label>
+            <label data-show-when="type=repair,credit">กรรมการตรวจรับ คนที่ 2 <span class="hint" style="display:inline">(วงเงินเกิน 1 แสนบาท)</span><select name="inspector2_id"><?= options($users, $p['inspector2_id'], '— ไม่มี —') ?></select></label>
+            <label data-show-when="type=repair,credit">กรรมการตรวจรับ คนที่ 3<select name="inspector3_id"><?= options($users, $p['inspector3_id'], '— ไม่มี —') ?></select></label>
         </div>
     </div>
 
-    <!-- Section 3: รายการพัสดุ/ครุภัณฑ์/งานจ้าง -->
-    <div class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
-        <div class="px-6 py-4 border-b border-gray-200 flex flex-wrap items-center justify-between gap-2 bg-gray-50/60">
-            <div class="flex items-center gap-3">
-                <div class="w-9 h-9 rounded-lg bg-yellow-100 flex items-center justify-center text-yellow-700">
-                    <i class="fas fa-boxes"></i>
-                </div>
-                <div>
-                    <h2 class="font-bold text-base text-gray-800">3. รายการพัสดุ / ครุภัณฑ์ / งานจ้าง และราคากลาง</h2>
-                    <p class="text-xs text-gray-500">ค้นหาครุภัณฑ์ในระบบเพื่อดึงชื่อและรหัสอัตโนมัติ หรือเพิ่มรายการพัสดุได้ไม่จำกัด</p>
-                </div>
-            </div>
-
-            <button type="button" onclick="addItem()"
-                class="bg-blue-900 text-white px-4 py-2 rounded-lg hover:bg-blue-800 transition font-bold text-xs flex items-center gap-1.5 shadow-sm">
-                <i class="fas fa-plus"></i> เพิ่มแถวรายการ
-            </button>
+    <div class="card">
+        <?= card_head('5. ขั้นตอนหลังอนุมัติ (กรอกเมื่อถึงขั้นตอน)') ?>
+        <div class="form-grid cols-3">
+            <label data-show-when="type=repair,credit">วันที่รายงานผลการพิจารณา/ประกาศผู้ชนะ<input type="date" name="approve_date" value="<?= $f('approve_date') ?>"></label>
+            <label data-show-when="type=repair,credit">เลขที่ใบสั่งซื้อ/สั่งจ้าง<input name="po_no" value="<?= $f('po_no') ?>" maxlength="50"></label>
+            <label data-show-when="type=repair,credit">วันที่ใบสั่งซื้อ/สั่งจ้าง<input type="date" name="po_date" value="<?= $f('po_date') ?>"></label>
+            <label>เลขที่ใบส่งของ/ใบกำกับภาษี/ใบเสร็จ<input name="receipt_no" value="<?= $f('receipt_no') ?>" maxlength="50"></label>
+            <label>วันที่ใบส่งของ/ใบเสร็จ<input type="date" name="invoice_date" value="<?= $f('invoice_date') ?>"></label>
+            <label data-show-when="type=repair,credit">วันที่ตรวจรับพัสดุ<input type="date" name="inspect_date" value="<?= $f('inspect_date') ?>"></label>
         </div>
-
-        <div class="p-6">
-            <!-- Asset Search Helper -->
-            <div class="mb-5 relative bg-blue-50/60 p-4 rounded-xl border border-blue-100">
-                <label class="block text-xs font-bold text-blue-900 mb-1.5">
-                    <i class="fas fa-search mr-1"></i> ค้นหาครุภัณฑ์จากทะเบียนเพื่อดึงเข้าตาราง (กรณีแจ้งซ่อมหรืออ้างอิงครุภัณฑ์เดิม)
-                </label>
-                <div class="relative">
-                    <input type="text" id="assetSearch"
-                        class="w-full pl-4 pr-10 py-2.5 border border-blue-200 rounded-lg focus:border-blue-900 focus:outline-none text-sm bg-white"
-                        placeholder="พิมพ์ชื่อครุภัณฑ์ หรือ หมายเลขครุภัณฑ์ เช่น 6350-003...">
-                    <div class="absolute right-3 top-2.5 text-gray-400"><i class="fas fa-barcode"></i></div>
-                </div>
-                <div id="searchResults" class="absolute z-30 w-full left-0 bg-white shadow-xl rounded-xl mt-1 border border-gray-200 max-h-60 overflow-y-auto hidden divide-y divide-gray-100"></div>
-            </div>
-
-            <datalist id="unitOptions">
-                <?php foreach ($unitList as $uName): ?>
-                    <option value="<?= htmlspecialchars($uName) ?>">
-                <?php endforeach; ?>
-            </datalist>
-
-            <div class="overflow-x-auto rounded-xl border border-gray-200">
-                <table class="w-full text-sm">
-                    <thead>
-                        <tr class="bg-gray-100 text-gray-700 text-xs font-bold">
-                            <th class="py-3 px-3 text-center w-12">#</th>
-                            <th class="py-3 px-3 text-left">ชื่อรายการพัสดุ / งานจ้าง <span class="text-red-500">*</span></th>
-                            <th class="py-3 px-3 text-left w-56">รายละเอียด / รุ่น / หมายเหตุ</th>
-                            <th class="py-3 px-3 text-center w-24">จำนวน</th>
-                            <th class="py-3 px-3 text-center w-28">หน่วยนับ</th>
-                            <th class="py-3 px-3 text-right w-36">ราคา/หน่วย</th>
-                            <th class="py-3 px-3 text-right w-36">รวม (บาท)</th>
-                            <th class="py-3 px-2 text-center w-12">ลบ</th>
-                        </tr>
-                    </thead>
-                    <tbody id="itemTableBody" class="divide-y divide-gray-100 bg-white">
-                    </tbody>
-                    <tfoot class="bg-gray-50 border-t border-gray-200">
-                        <tr>
-                            <td colspan="5" class="py-3 px-4 text-left text-xs text-gray-600">
-                                <span class="font-bold text-gray-700">ตัวอักษร:</span>
-                                <span id="thaiBahtText" class="font-bold text-blue-900 ml-1">(ศูนย์บาทถ้วน)</span>
-                            </td>
-                            <td class="text-right py-3 px-3 text-xs font-bold text-gray-600">รวมทั้งสิ้นสุทธิ</td>
-                            <td class="text-right py-3 px-3">
-                                <span class="text-lg font-extrabold text-blue-900 font-mono" id="grandTotal">0.00</span>
-                            </td>
-                            <td></td>
-                        </tr>
-                    </tfoot>
-                </table>
-            </div>
-        </div>
-    </div>
-
-    <!-- Section 4: ผู้เกี่ยวข้องและผู้มีอำนาจลงนามตามระเบียบพัสดุฯ -->
-    <div class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
-        <div class="px-6 py-4 border-b border-gray-200 flex items-center gap-3 bg-gray-50/60">
-            <div class="w-9 h-9 rounded-lg bg-green-100 flex items-center justify-center text-green-700">
-                <i class="fas fa-user-check"></i>
-            </div>
-            <div>
-                <h2 class="font-bold text-base text-gray-800">4. คณะกรรมการ / เจ้าหน้าที่ผู้เกี่ยวข้องในการลงนามหนังสือราชการ</h2>
-                <p class="text-xs text-gray-500">ระบบเลือกเจ้าหน้าที่พัสดุ หัวหน้าส่วนคลัง และผู้อำนวยการฯ ให้อัตโนมัติ สามารถปรับเปลี่ยนได้ตามจริง</p>
-            </div>
-        </div>
-
-        <div class="p-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            <?php
-            $selRequester = $editData['requester_id'] ?? ($fromRequest['user_id'] ?? $currentUser['id']);
-            $selInspector = $editData['inspector_id'] ?? ($fromRequest['user_id'] ?? '');
-            $selSupply = $editData['supply_officer_id'] ?? $defaultSupplyId;
-            $selHeadOfficer = $editData['head_officer_id'] ?? $defaultHeadOfficerId;
-            $selDirector = $editData['director_id'] ?? $defaultDirectorId;
-
-            $officerSelects = [
-                'requester_id' => [
-                    'label' => 'ผู้ขอเบิก / ผู้แจ้งซ่อม / ผู้รับผิดชอบเงินทดรองฯ',
-                    'icon' => 'fas fa-user-edit text-blue-600',
-                    'selected' => $selRequester
-                ],
-                'inspector_id' => [
-                    'label' => 'ผู้ตรวจรับพัสดุ / งานจ้าง (ข้อ 175)',
-                    'icon' => 'fas fa-clipboard-check text-green-600',
-                    'selected' => $selInspector
-                ],
-                'supply_officer_id' => [
-                    'label' => 'เจ้าหน้าที่พัสดุ (ผู้จัดทำรายงานขอซื้อ/ขอจ้าง)',
-                    'icon' => 'fas fa-box text-amber-600',
-                    'selected' => $selSupply
-                ],
-                'head_officer_id' => [
-                    'label' => 'หัวหน้าเจ้าหน้าที่พัสดุ / หัวหน้าส่วนคลัง',
-                    'icon' => 'fas fa-user-tag text-purple-600',
-                    'selected' => $selHeadOfficer
-                ],
-                'director_id' => [
-                    'label' => 'ผู้อำนวยการสำนักอำนวยการฯ (ผู้มีอำนาจอนุมัติ)',
-                    'icon' => 'fas fa-user-tie text-indigo-600',
-                    'selected' => $selDirector
-                ]
-            ];
-
-            foreach ($officerSelects as $field => $meta):
-            ?>
-                <div>
-                    <label class="block text-xs font-bold text-gray-700 mb-1">
-                        <i class="<?= $meta['icon'] ?> mr-1"></i> <?= $meta['label'] ?>
-                    </label>
-                    <select name="<?= $field ?>" id="<?= $field ?>"
-                        class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-800 bg-white focus:border-blue-900 focus:outline-none">
-                        <option value="">-- กรุณาเลือก --</option>
-                        <?php foreach ($users as $u): ?>
-                            <option value="<?= $u['id'] ?>" <?= ($meta['selected'] == $u['id']) ? 'selected' : '' ?>>
-                                <?= htmlspecialchars($u['full_name']) ?> (<?= htmlspecialchars( trim(($u['position'] ?? '') . ($u['position_level'] ?? '')) ?: $u['role']) ?>)
-                            </option>
-                        <?php endforeach; ?>
-                    </select>
-                </div>
-            <?php endforeach; ?>
-
-            <!-- ผู้พิพากษาหัวหน้าศาล / หัวหน้าส่วนราชการสูงสุด -->
-            <div>
-                <label class="block text-xs font-bold text-gray-700 mb-1">
-                    <i class="fas fa-gavel text-red-700 mr-1"></i> ผู้พิพากษาหัวหน้าศาล / หัวหน้าส่วนราชการ (ผู้ให้ความเห็นชอบ)
-                </label>
-                <div class="grid grid-cols-2 gap-2">
-                    <input type="text" name="head_director_name" id="head_director_name"
-                        value="<?= htmlspecialchars($editData['head_director_name'] ?? 'นายเลอภพอักขรา พรชัย') ?>"
-                        class="w-full border border-gray-300 rounded-lg px-2.5 py-2 text-xs text-gray-800 focus:border-blue-900 focus:outline-none"
-                        placeholder="ชื่อ-นามสกุล">
-                    <input type="text" name="head_director_position" id="head_director_position"
-                        value="<?= htmlspecialchars($editData['head_director_position'] ?? ('ผู้พิพากษาหัวหน้า' . $courtName)) ?>"
-                        class="w-full border border-gray-300 rounded-lg px-2.5 py-2 text-xs text-gray-800 focus:border-blue-900 focus:outline-none"
-                        placeholder="ตำแหน่ง">
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- Sticky Bottom Action Bar -->
-    <div class="fixed bottom-0 left-0 right-0 bg-white/95 backdrop-blur border-t border-gray-200 p-4 shadow-2xl z-40 md:pl-64 flex flex-wrap justify-between items-center gap-3">
-        <a href="procurement.php" class="px-4 py-2.5 rounded-lg font-bold bg-gray-100 text-gray-700 hover:bg-gray-200 text-sm transition">
-            <i class="fas fa-arrow-left mr-1"></i> กลับหน้ารายการ
-        </a>
-        <div class="flex items-center gap-2">
-            <?php if ($editId > 0): ?>
-                <button type="button" onclick="window.open('api/procurement_print.php?id=<?= $editId ?>&doc=template', '_blank')"
-                    class="px-4 py-2.5 rounded-lg font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 hover:bg-indigo-100 text-sm transition flex items-center gap-1.5">
-                    <i class="fas fa-file-word"></i> ดาวน์โหลดชุดเอกสาร Word (.docx)
-                </button>
-            <?php endif; ?>
-            <button type="submit" id="btnSubmit"
-                class="px-6 py-2.5 rounded-lg font-bold bg-blue-900 text-white shadow-lg hover:bg-blue-800 transition text-sm flex items-center gap-2">
-                <i class="fas fa-save"></i> <?= $editId > 0 ? 'บันทึกการแก้ไข' : 'บันทึกรายการและสร้างเอกสาร Word' ?>
-            </button>
+        <div class="form-actions">
+            <button class="btn btn-primary" type="submit" name="save_as" value="submit"><?= icon('check') ?> บันทึก</button>
+            <button class="btn" type="submit" name="save_as" value="draft">บันทึกเป็นร่าง</button>
+            <a class="btn" href="<?= e($id ? url('procurement_form.php', ['view' => $id]) : url('procurement.php')) ?>">ยกเลิก</a>
         </div>
     </div>
 </form>
-
-<script>
-    const existingItems = <?= json_encode($editItems, JSON_UNESCAPED_UNICODE) ?>;
-    const fromRequestData = <?= json_encode($fromRequest, JSON_UNESCAPED_UNICODE) ?>;
-
-    document.addEventListener('DOMContentLoaded', function() {
-        const fpConfig = {
-            locale: "th",
-            dateFormat: "Y-m-d",
-            altInput: true,
-            altFormat: "j F Y"
-        };
-        flatpickr("#doc_date", fpConfig);
-        flatpickr("#delivery_date", fpConfig);
-        flatpickr("#inspect_date", fpConfig);
-
-        if (existingItems && existingItems.length > 0) {
-            existingItems.forEach(it => {
-                addItem(
-                    it.item_name || '',
-                    it.spec_detail || (it.asset_code ? `หมายเลขครุภัณฑ์ ${it.asset_code}` : ''),
-                    parseFloat(it.quantity || 1),
-                    it.unit || 'รายการ',
-                    parseFloat(it.unit_price || 0),
-                    it.asset_id || ''
-                );
-            });
-        } else if (fromRequestData) {
-            const defaultUnit = fromRequestData.unit_name || (fromRequestData.request_type === 'repair' ? 'งาน' : 'รายการ');
-            addItem(
-                fromRequestData.asset_name || '',
-                fromRequestData.asset_description || '',
-                parseFloat(fromRequestData.asset_volume || 1),
-                defaultUnit,
-                0,
-                fromRequestData.asset_id || ''
-            );
-        } else {
-            addItem('', '', 1, document.getElementById('proc_type').value === 'repair' ? 'งาน' : 'รายการ', 0, '');
-        }
-    });
-
-    function switchType(newType) {
-        document.getElementById('proc_type').value = newType;
-        document.querySelectorAll('.type-card').forEach(card => {
-            card.className = 'type-card relative group p-5 rounded-2xl border-2 transition-all duration-200 cursor-pointer border-gray-200 bg-gray-50 hover:bg-white hover:shadow-md';
-            card.querySelector('.type-check').classList.add('hidden');
-            card.querySelector('.type-check').classList.remove('flex');
-        });
-        const activeCard = document.getElementById('typeCard_' + newType);
-        if (activeCard) {
-            const borderMap = { repair: 'border-orange-500', credit: 'border-blue-600', cash: 'border-green-600' };
-            activeCard.className = `type-card relative group p-5 rounded-2xl border-2 transition-all duration-200 cursor-pointer ${borderMap[newType]} bg-white shadow-lg scale-[1.01]`;
-            activeCard.querySelector('.type-check').classList.remove('hidden');
-            activeCard.querySelector('.type-check').classList.add('flex');
-        }
-
-        const reasonLabel = document.getElementById('reasonLabel');
-        if (newType === 'repair') {
-            reasonLabel.innerHTML = '1. เหตุผลและความจำเป็น / สาเหตุอาการชำรุดที่ต้องจ้างซ่อม <span class="text-red-500">*</span>';
-        } else {
-            reasonLabel.innerHTML = '1. เหตุผลและความจำเป็นในการจัดซื้อ <span class="text-red-500">*</span>';
-        }
-    }
-
-    function setSubjectPrefix(prefix) {
-        document.getElementById('subject').value = prefix;
-        document.getElementById('subject').focus();
-    }
-
-    function insertReasonTemplate(tpl) {
-        const el = document.getElementById('reason_text');
-        if (tpl === 'supply') {
-            el.value = 'ด้วยส่วนคลัง ส่วนช่วยอำนวยการ ส่วนบริหารจัดการคดี ส่วนไกล่เกลี่ยและประนอมข้อพิพาท ส่วนบริการประชาชนและประชาสัมพันธ์ ได้ขออนุมัติเบิกใช้วัสดุสำนักงานและแบบพิมพ์สำหรับใช้ในการปฏิบัติราชการของส่วนงานต่างๆ แต่ปรากฏว่าวัสดุสำนักงานและแบบพิมพ์ดังกล่าวมีไม่เพียงพอให้เบิกใช้ เพื่อให้การปฏิบัติราชการเป็นไปด้วยความสะดวกเรียบร้อยและไม่เกิดความเสียหายต่อทางราชการ จึงจำเป็นต้องจัดซื้อวัสดุสำนักงานและแบบพิมพ์ดังกล่าว';
-        } else if (tpl === 'repair') {
-            el.value = 'ด้วยได้รับแจ้งความชำรุดบกพร่องของครุภัณฑ์ ซึ่งไม่สามารถใช้งานได้ตามปกติ จำเป็นต้องดำเนินการตรวจเช็คและซ่อมแซมแก้ไขหรือเปลี่ยนอะไหล่อุปกรณ์ที่ชำรุดเสียหาย เพื่อให้ครุภัณฑ์กลับมาอยู่ในสภาพพร้อมใช้งานและเกิดประโยชน์ต่อการปฏิบัติราชการ';
-        } else if (tpl === 'building') {
-            el.value = 'เพื่อใช้ในการซ่อมบำรุงในงานจ้างเหมาบริการระบบวิศวกรรมอาคาร เพื่อให้ระบบสาธารณูปโภคและอาคารสถานที่ของหน่วยงานมีความพร้อมใช้งานและปลอดภัยต่อการปฏิบัติราชการ';
-        }
-    }
-
-    function fetchNextDocNo() {
-        const year = document.getElementById('fiscal_year').value;
-        fetch(`api/procurement.php?action=next_doc_no&year=${encodeURIComponent(year)}`)
-            .then(r => r.json())
-            .then(res => {
-                if (res.success) {
-                    document.getElementById('doc_no').value = res.next_doc_no;
-                }
-            });
-    }
-
-    // Asset Search Logic
-    const assetSearch = document.getElementById('assetSearch');
-    const searchResults = document.getElementById('searchResults');
-    let debounceTimer;
-
-    assetSearch.addEventListener('input', function(e) {
-        clearTimeout(debounceTimer);
-        const term = e.target.value.trim();
-        if (term.length < 2) {
-            searchResults.classList.add('hidden');
-            return;
-        }
-
-        debounceTimer = setTimeout(() => {
-            fetch(`api/assets.php?action=search&q=${encodeURIComponent(term)}`)
-                .then(r => r.json())
-                .then(data => {
-                    searchResults.innerHTML = '';
-                    if (Array.isArray(data) && data.length > 0) {
-                        searchResults.classList.remove('hidden');
-                        data.forEach(asset => {
-                            const div = document.createElement('div');
-                            div.className = 'p-3 hover:bg-blue-50 cursor-pointer flex justify-between items-center transition';
-                            div.innerHTML = `
-                                <div>
-                                    <p class="font-bold text-gray-800 text-sm">${asset.name}</p>
-                                    <p class="text-xs text-gray-500 font-mono">รหัสครุภัณฑ์: ${asset.asset_code || '-'}</p>
-                                </div>
-                                <span class="text-xs font-bold text-blue-900 bg-blue-100 px-2.5 py-1 rounded-full">+ เลือก</span>
-                            `;
-                            div.onclick = () => {
-                                const firstRow = document.querySelector('#itemTableBody tr');
-                                const firstInput = firstRow ? firstRow.querySelector('input[name="items[name][]"]') : null;
-                                if (firstInput && firstInput.value.trim() === '') {
-                                    firstRow.remove();
-                                }
-                                const curType = document.getElementById('proc_type').value;
-                                addItem(
-                                    asset.name,
-                                    asset.asset_code ? `หมายเลขครุภัณฑ์ ${asset.asset_code}` : '',
-                                    1,
-                                    curType === 'repair' ? 'งาน' : 'เครื่อง',
-                                    0,
-                                    asset.id
-                                );
-                                assetSearch.value = '';
-                                searchResults.classList.add('hidden');
-                            };
-                            searchResults.appendChild(div);
-                        });
-                    } else {
-                        searchResults.classList.add('hidden');
-                    }
-                });
-        }, 250);
-    });
-
-    document.addEventListener('click', function(e) {
-        if (!assetSearch.contains(e.target) && !searchResults.contains(e.target)) {
-            searchResults.classList.add('hidden');
-        }
-    });
-
-    function addItem(name = '', spec = '', qty = 1, unit = 'รายการ', price = 0, assetId = '') {
-        const tbody = document.getElementById('itemTableBody');
-        const tr = document.createElement('tr');
-        tr.className = 'hover:bg-blue-50/20 transition';
-        tr.innerHTML = `
-            <td class="py-2.5 px-2 text-center font-bold text-gray-400 text-xs row-index">1</td>
-            <td class="py-2.5 px-2">
-                <input type="text" name="items[name][]" value="${escapeHtml(name)}" required
-                    class="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm text-gray-800 focus:border-blue-900 focus:outline-none"
-                    placeholder="ระบุชื่อพัสดุ/ครุภัณฑ์/งานจ้าง...">
-                <input type="hidden" name="items[asset_id][]" value="${assetId || ''}">
-            </td>
-            <td class="py-2.5 px-2">
-                <input type="text" name="items[spec][]" value="${escapeHtml(spec)}"
-                    class="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs text-gray-700 focus:border-blue-900 focus:outline-none"
-                    placeholder="รุ่น/ยี่ห้อ/หมายเลขครุภัณฑ์">
-            </td>
-            <td class="py-2.5 px-2">
-                <input type="number" name="items[qty][]" value="${qty}" min="0.01" step="any" oninput="calcRow(this)"
-                    class="w-full text-center border border-gray-300 rounded-lg px-2 py-1.5 text-sm font-bold text-gray-800 focus:border-blue-900 focus:outline-none">
-            </td>
-            <td class="py-2.5 px-2">
-                <input type="text" name="items[unit][]" list="unitOptions" value="${escapeHtml(unit)}"
-                    class="w-full text-center border border-gray-300 rounded-lg px-2 py-1.5 text-sm text-gray-800 focus:border-blue-900 focus:outline-none"
-                    placeholder="หน่วยนับ">
-            </td>
-            <td class="py-2.5 px-2">
-                <input type="number" name="items[price][]" value="${price}" min="0" step="0.01" oninput="calcRow(this)"
-                    class="w-full text-right border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm font-mono text-gray-800 focus:border-blue-900 focus:outline-none">
-            </td>
-            <td class="py-2.5 px-3 text-right">
-                <div class="font-bold text-blue-900 font-mono text-sm total-cell">0.00</div>
-            </td>
-            <td class="py-2.5 px-2 text-center">
-                <button type="button" onclick="this.closest('tr').remove(); reindexRows(); calcTotal();"
-                    class="w-7 h-7 rounded-lg bg-red-50 text-red-500 hover:bg-red-500 hover:text-white transition inline-flex items-center justify-center">
-                    <i class="fas fa-trash-alt text-xs"></i>
-                </button>
-            </td>
-        `;
-        tbody.appendChild(tr);
-        reindexRows();
-        calcRow(tr.querySelector('input[name="items[qty][]"]'));
-    }
-
-    function reindexRows() {
-        document.querySelectorAll('#itemTableBody tr').forEach((row, idx) => {
-            const idxCell = row.querySelector('.row-index');
-            if (idxCell) idxCell.textContent = idx + 1;
-        });
-    }
-
-    function calcRow(input) {
-        if (!input) return;
-        const row = input.closest('tr');
-        const qty = parseFloat(row.querySelector('input[name="items[qty][]"]').value) || 0;
-        const price = parseFloat(row.querySelector('input[name="items[price][]"]').value) || 0;
-        const total = qty * price;
-        row.querySelector('.total-cell').textContent = total.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-        calcTotal();
-    }
-
-    function calcTotal() {
-        let grandTotal = 0;
-        document.querySelectorAll('#itemTableBody tr').forEach(row => {
-            const qty = parseFloat(row.querySelector('input[name="items[qty][]"]').value) || 0;
-            const price = parseFloat(row.querySelector('input[name="items[price][]"]').value) || 0;
-            grandTotal += (qty * price);
-        });
-        document.getElementById('grandTotal').textContent = grandTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-        document.getElementById('thaiBahtText').textContent = '(' + thaiBahtJS(grandTotal) + ')';
-    }
-
-    function thaiBahtJS(num) {
-        num = parseFloat(num || 0).toFixed(2);
-        if (parseFloat(num) === 0) return 'ศูนย์บาทถ้วน';
-        const parts = num.split('.');
-        const numArr = ['', 'หนึ่ง', 'สอง', 'สาม', 'สี่', 'ห้า', 'หก', 'เจ็ด', 'แปด', 'เก้า'];
-        const posArr = ['', 'สิบ', 'ร้อย', 'พัน', 'หมื่น', 'แสน', 'ล้าน'];
-        function readInt(str) {
-            let res = '';
-            const len = str.length;
-            for (let i = 0; i < len; i++) {
-                const d = parseInt(str.charAt(i));
-                const pos = (len - i - 1) % 6;
-                if (d !== 0) {
-                    if (pos === 1 && d === 1) res += '';
-                    else if (pos === 1 && d === 2) res += 'ยี่';
-                    else if (pos === 0 && d === 1 && len > 1 && parseInt(str.charAt(i - 1)) !== 0) res += 'เอ็ด';
-                    else res += numArr[d];
-                    res += posArr[pos];
-                }
-                if ((len - i - 1) === 6) res += 'ล้าน';
-            }
-            return res;
-        }
-        const baht = readInt(parts[0]);
-        const satang = parseInt(parts[1]) > 0 ? readInt(parts[1]) + 'สตางค์' : 'ถ้วน';
-        return (baht ? baht + 'บาท' : '') + satang;
-    }
-
-    function escapeHtml(str) {
-        if (!str) return '';
-        return String(str).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    }
-
-    // Modal to import from pending service_requests
-    function openImportRequestModal() {
-        fetch('api/procurement.php?action=pending_requests')
-            .then(r => r.json())
-            .then(res => {
-                const list = res.data || [];
-                if (list.length === 0) {
-                    Swal.fire('ไม่พบคำขอที่รอดำเนินการ', 'ยังไม่มีรายการแจ้งซ่อมหรือขอซื้อจากผู้ใช้งานในขณะนี้', 'info');
-                    return;
-                }
-                let rowsHtml = list.map(req => `
-                    <div class="p-3 border rounded-xl hover:bg-blue-50 flex items-center justify-between gap-3 mb-2 text-left">
-                        <div>
-                            <span class="px-2 py-0.5 rounded text-xs font-bold ${req.request_type === 'repair' ? 'bg-orange-100 text-orange-800' : 'bg-blue-100 text-blue-800'}">
-                                ${req.request_type === 'repair' ? 'แจ้งซ่อม' : 'ขอจัดซื้อ'}
-                            </span>
-                            <span class="font-bold text-sm text-gray-800 ml-1">${escapeHtml(req.asset_name || '')} ${escapeHtml(req.asset_description || '')}</span>
-                            <p class="text-xs text-gray-500 mt-1">ผู้แจ้ง: ${escapeHtml(req.user_name || '-')} (${escapeHtml(req.department || '-')})</p>
-                        </div>
-                        <a href="procurement_form.php?from_request=${req.id}"
-                            class="px-3 py-1.5 bg-blue-900 text-white rounded-lg text-xs font-bold whitespace-nowrap hover:bg-blue-800">
-                            ดึงข้อมูล
-                        </a>
-                    </div>
-                `).join('');
-
-                Swal.fire({
-                    title: 'เลือกดึงข้อมูลจากใบแจ้งซ่อม/คำขอซื้อ',
-                    html: `<div class="max-h-80 overflow-y-auto pr-1">${rowsHtml}</div>`,
-                    width: '650px',
-                    showConfirmButton: false,
-                    showCloseButton: true
-                });
-            });
-    }
-
-    // Form Submit
-    document.getElementById('procurementForm').addEventListener('submit', function(e) {
-        e.preventDefault();
-
-        const rows = document.querySelectorAll('#itemTableBody tr');
-        if (rows.length === 0) {
-            Swal.fire('แจ้งเตือน', 'กรุณาเพิ่มรายการอย่างน้อย 1 รายการ', 'warning');
-            return;
-        }
-
-        const editId = parseInt(document.getElementById('proc_id').value) || 0;
-        const procType = document.getElementById('proc_type').value;
-        const reasonVal = document.getElementById('reason_text').value;
-
-        const items = [];
-        rows.forEach(row => {
-            items.push({
-                name: row.querySelector('input[name="items[name][]"]').value,
-                spec_detail: row.querySelector('input[name="items[spec][]"]').value,
-                qty: row.querySelector('input[name="items[qty][]"]').value,
-                unit: row.querySelector('input[name="items[unit][]"]').value,
-                price: row.querySelector('input[name="items[price][]"]').value,
-                asset_id: row.querySelector('input[name="items[asset_id][]"]').value
-            });
-        });
-
-        const payload = {
-            action: editId > 0 ? 'update' : 'create',
-            id: editId,
-            type: procType,
-            status: document.getElementById('proc_status').value,
-            fiscal_year: document.getElementById('fiscal_year').value,
-            doc_no: document.getElementById('doc_no').value,
-            doc_date: document.getElementById('doc_date').value,
-            delivery_date: document.getElementById('delivery_date').value,
-            inspect_date: document.getElementById('inspect_date').value,
-            subject: document.getElementById('subject').value,
-            repair_reason: procType === 'repair' ? reasonVal : null,
-            buy_reason: procType !== 'repair' ? reasonVal : reasonVal,
-            budget_source: document.getElementById('budget_source').value,
-            vendor_name: document.getElementById('vendor_name').value,
-            vendor_address: document.getElementById('vendor_address').value,
-            receipt_no: document.getElementById('receipt_no').value,
-            requester_id: document.getElementById('requester_id').value,
-            service_request_id: document.getElementById('service_request_id').value || null,
-            inspector_id: document.getElementById('inspector_id').value,
-            supply_officer_id: document.getElementById('supply_officer_id').value,
-            head_officer_id: document.getElementById('head_officer_id').value,
-            director_id: document.getElementById('director_id').value,
-            head_director_name: document.getElementById('head_director_name').value,
-            head_director_position: document.getElementById('head_director_position').value,
-            items: items
-        };
-
-        showLoading();
-        fetch('api/procurement.php', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-        })
-        .then(r => r.json())
-        .then(res => {
-            if (res.success) {
-                const savedId = res.id || editId;
-                Swal.fire({
-                    icon: 'success',
-                    title: 'บันทึกข้อมูลเรียบร้อย!',
-                    html: `
-                        <p class="text-sm text-gray-600 mb-4">คุณต้องการดาวน์โหลดชุดเอกสารราชการ Word (.docx) ทันทีหรือไม่?</p>
-                        <div class="flex flex-col gap-2 text-left">
-                            <a href="api/procurement_print.php?id=${savedId}&doc=template" target="_blank"
-                                class="p-3 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 flex items-center justify-between text-blue-900 font-bold text-sm">
-                                <span><i class="fas fa-file-word text-blue-700 mr-2"></i>ชุดเอกสารครบชุดตามแม่แบบศาล (.docx)</span>
-                                <i class="fas fa-download"></i>
-                            </a>
-                            <a href="api/procurement_print.php?id=${savedId}&doc=full_dynamic" target="_blank"
-                                class="p-3 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 flex items-center justify-between text-indigo-900 font-bold text-sm">
-                                <span><i class="fas fa-table text-indigo-700 mr-2"></i>ชุดเอกสารครบชุด + ตารางรายการพัสดุอัตโนมัติ (.docx)</span>
-                                <i class="fas fa-download"></i>
-                            </a>
-                        </div>
-                    `,
-                    confirmButtonText: 'ไปหน้ารายการจัดซื้อ/จัดจ้าง',
-                    confirmButtonColor: '#1e3a8a'
-                }).then(() => {
-                    window.location.href = 'procurement.php';
-                });
-            } else {
-                Swal.fire('เกิดข้อผิดพลาด', res.message, 'error');
-            }
-        })
-        .catch(err => Swal.fire('Error', err.message, 'error'));
-    });
-</script>
-
-<?php include 'includes/footer.php'; ?>
+<?php page_footer();

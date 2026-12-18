@@ -1,32 +1,26 @@
-# Environment variables & secrets
+# ค่าเฉพาะเครื่อง / รหัสผ่าน
+config.local.php
 .env
-.env.*
-!.env.example
 
-# Neon & Vercel local context
-.neon
-.vercel
-
-# Node & Composer config (excluded from git so vercel-php uses pre-bundled vendor/ without spawning composer on AL2023)
-/node_modules/
-/public/
-package.json
-package-lock.json
+# ไม่ใช้ composer.json (ให้ vercel-php ใช้ vendor/ ที่รวมไว้แล้ว)
 composer.json
 composer.lock
-neon.ts
+.vercel
+.neon
+node_modules/
 
-# Runtime / temporary files
-database/.db_healthy_flag
-database/asset_management_db_2026-02-10.sql
-database/asset_management_db_2026-02-11.sql
-database/asset_management_db_2026-02-13.sql
-database/asset_management_db_2026-02-15.sql
-templates/word_jobs/*.docx
-gitlog.txt
+# ไฟล์ที่ผู้ใช้อัปโหลด / ไฟล์ชั่วคราว
+uploads/*
+!uploads/.htaccess
+storage/*
+!storage/.htaccess
+templates/word_jobs/
 
-# OS & IDE files
+# อื่น ๆ
+*.log
+*.bak
+*.bak-*
 .DS_Store
 Thumbs.db
-.vscode/
 .idea/
+.vscode/

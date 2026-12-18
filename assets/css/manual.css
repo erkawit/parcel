@@ -1,0 +1,70 @@
+/* ===== คู่มือการใช้งาน (หน้าเว็บ + PDF) ===== */
+.m-wrap { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 18px; align-items: start; }
+.m-nav { position: sticky; top: 84px; max-height: calc(100vh - 110px); overflow: auto; padding: 14px; font-size: 14px; }
+.m-nav b { display: block; color: var(--g-navy-800); margin-bottom: 6px; border-bottom: 2px solid var(--g-gold); padding-bottom: 4px; }
+.m-nav a { display: block; text-decoration: none; padding: 3px 6px; border-radius: 4px; color: var(--text); }
+.m-nav a:hover { background: var(--g-navy-50); }
+.m-nav-ch { font-weight: 700; color: var(--g-navy-800) !important; margin-top: 8px; }
+.m-nav-sec { padding-left: 16px !important; font-size: 13.5px; color: var(--muted) !important; }
+.m-content { min-width: 0; }
+.m-chapter-web + .m-chapter-web { margin-top: 16px; }
+.m-ch-head { background: linear-gradient(135deg, var(--g-navy-700), var(--g-navy-900)); color: #fff; margin: -18px -18px 16px; padding: 18px 22px 16px; border-radius: var(--radius) var(--radius) 0 0; border-bottom: 3px solid var(--g-gold); }
+.m-ch-no { color: var(--g-gold-soft); font-weight: 700; letter-spacing: .08em; font-size: 14px; }
+.m-ch-head h2 { color: #fff; font-size: 24px; margin-top: 2px; }
+.m-aud { display: inline-block; margin-top: 8px; background: rgba(255,255,255,.12); border: 1px solid rgba(216,195,138,.6); border-radius: 999px; padding: 1px 12px; font-size: 13px; }
+.m-sec { font-size: 19px; color: var(--g-navy-800); margin: 22px 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--line); position: relative; scroll-margin-top: 80px; }
+.m-sec::after { content: ""; position: absolute; left: 0; bottom: -1px; width: 60px; height: 2px; background: var(--g-gold); }
+.m-content h4, .m-print h4 { font-size: 16px; color: var(--g-navy-700); margin: 16px 0 6px; }
+.m-content p, .m-print p { margin: 6px 0 10px; line-height: 1.7; }
+.m-steps { counter-reset: st; list-style: none; padding: 0; margin: 8px 0 14px; }
+.m-steps li { counter-increment: st; position: relative; padding: 6px 0 6px 42px; line-height: 1.6; }
+.m-steps li::before { content: counter(st); position: absolute; left: 4px; top: 5px; width: 26px; height: 26px; border-radius: 50%; background: var(--g-navy-700); color: #fff; font-weight: 700; font-size: 14px; display: grid; place-items: center; box-shadow: 0 0 0 2px var(--g-gold-soft); }
+.m-list { margin: 6px 0 12px; padding-left: 22px; line-height: 1.7; }
+.m-list li::marker { color: var(--g-gold); }
+.m-fig { margin: 12px 0 18px; text-align: center; }
+.m-fig img { max-width: 100%; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 16px rgba(11, 42, 91, .10); }
+.m-fig figcaption { font-size: 13.5px; color: var(--muted); margin-top: 6px; }
+.m-box { border-radius: 8px; padding: 10px 14px; margin: 10px 0 14px; border-left: 4px solid; line-height: 1.65; }
+.m-box b { margin-right: 6px; }
+.m-note { background: var(--g-navy-50); border-color: var(--g-navy-600); }
+.m-note b { color: var(--g-navy-700); }
+.m-tip { background: var(--ok-soft); border-color: var(--ok); }
+.m-tip b { color: var(--ok); }
+.m-warn { background: var(--warn-soft); border-color: #d4a017; }
+.m-warn b { color: var(--warn); }
+.m-table { margin: 8px 0 16px; }
+.m-table td { vertical-align: top; line-height: 1.55; }
+.m-mark { font-size: 1px; color: #fff; }
+@media (max-width: 900px) { .m-wrap { grid-template-columns: 1fr; } .m-nav { position: static; max-height: none; } }
+
+/* ===== โหมดพิมพ์ PDF ===== */
+@page { size: A4; margin: 18mm 16mm 18mm 18mm; }
+.m-print { background: #fff; font-size: 14.5px; }
+.m-print .m-chapter { break-before: page; }
+.m-print .m-ch-head { margin: 0 0 14px; border-radius: 8px; padding: 22px 24px 18px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.m-print .m-sec { break-after: avoid; }
+.m-print h4 { break-after: avoid; }
+.m-print .m-fig { break-inside: avoid; }
+.m-print .m-fig img { max-height: 115mm; object-fit: contain; }
+.m-print .m-box, .m-print tr, .m-print .m-steps li { break-inside: avoid; }
+.m-print th { position: static; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.m-print * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.m-page { break-before: page; }
+.m-front-title { text-align: center; font-size: 28px; color: var(--g-navy-800); padding-bottom: 10px; margin-bottom: 18px; border-bottom: 3px solid var(--g-gold); }
+.m-indent { text-indent: 2.5em; text-align: justify; font-size: 16px; line-height: 1.9 !important; }
+.m-sign { text-align: right; margin-top: 40px !important; }
+.m-toc-ch, .m-toc-sec { display: flex; align-items: baseline; gap: 6px; }
+.m-toc-ch { font-weight: 700; color: var(--g-navy-800); margin-top: 8px; font-size: 15px; }
+.m-toc-sec { padding-left: 22px; font-size: 14px; margin-top: 1px; }
+.m-dots { flex: 1; border-bottom: 1.5px dotted #9aa6b8; transform: translateY(-4px); }
+.m-cover { height: 261mm; position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;
+  background: linear-gradient(160deg, #123a74 0%, #0b2a5b 55%, #08203f 100%); color: #fff; border-radius: 14px; overflow: hidden; border: 3px solid var(--g-gold); }
+.m-cover-band { position: absolute; left: 0; right: 0; top: 0; height: 14mm; background: repeating-linear-gradient(90deg, rgba(216,195,138,.18) 0 2px, transparent 2px 10px); border-bottom: 2px solid var(--g-gold); }
+.m-cover-logo { width: 62mm; height: 62mm; border-radius: 50%; background: #fff; padding: 2mm; box-shadow: 0 0 0 4px rgba(216,195,138,.7), 0 10px 30px rgba(0,0,0,.35); margin-bottom: 10mm; }
+.m-cover-kicker { color: var(--g-gold-soft); letter-spacing: .3em; font-weight: 700; font-size: 18px; }
+.m-cover h1 { color: #fff; font-size: 34px; margin: 4px 24px 0; line-height: 1.35; }
+.m-cover-en { color: var(--g-gold-soft); letter-spacing: .18em; font-size: 12px; text-transform: uppercase; margin-top: 6px; }
+.m-cover-rule { width: 70mm; height: 3px; background: linear-gradient(90deg, transparent, var(--g-gold), transparent); margin: 10mm 0 8mm; }
+.m-cover-roles { font-size: 15px; opacity: .92; }
+.m-cover-org { font-size: 24px; font-weight: 700; margin-top: 16mm; }
+.m-cover-ver { position: absolute; bottom: 10mm; font-size: 13px; opacity: .8; }

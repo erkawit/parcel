@@ -1,17 +1,18 @@
 {
   "functions": {
-    "api/*.php": {
-      "runtime": "vercel-php@0.9.0"
+    "api/index.php": {
+      "runtime": "vercel-php@0.9.0",
+      "maxDuration": 30
     }
   },
   "routes": [
     {
-      "src": "/(img|uploads|templates)/(.*)",
-      "dest": "/$1/$2"
+      "src": "/assets/(css|js|img|fonts|doc|manual)/(.*)",
+      "dest": "/assets/$1/$2"
     },
     {
-      "src": "/(manifest\\.json|service-worker\\.js|favicon\\.ico)",
-      "dest": "/$1"
+      "src": "/favicon\\.ico",
+      "dest": "/assets/img/favicon.ico"
     },
     {
       "src": "/(.*)",

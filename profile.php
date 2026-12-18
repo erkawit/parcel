@@ -1,325 +1,136 @@
 <?php
-/**
- * Profile - โปรไฟล์ผู้ใช้งาน
- */
-require_once 'includes/auth.php';
-requireLogin();
+require __DIR__ . '/inc/bootstrap.php';
+require_login();
+$pdo = db();
+$u = current_user();
 
-$pageTitle = 'โปรไฟล์';
-$currentUser = getCurrentUser();
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $a = post('action');
 
-// Get committee history
-$stmt = $pdo->prepare("SELECT cm.role, co.fiscal_year, co.order_number, co.order_date, co.pdf_file, co.id as order_id
-                       FROM committee_members cm
-                       JOIN committee_orders co ON cm.order_id = co.id
-                       WHERE cm.user_id = ?
-                       ORDER BY co.fiscal_year DESC");
-$stmt->execute([$currentUser['id']]);
-$committeeHistory = $stmt->fetchAll();
+    if ($a === 'profile') {
+        $name = mb_substr(post('full_name'), 0, 150);
+        $email = mb_substr(post('email'), 0, 100);
+        if ($name === '') { flash('error', 'กรุณากรอกชื่อ-สกุล'); redirect('profile.php'); }
+        if ($email !== '' && !filter_var($email, FILTER_VALIDATE_EMAIL)) { flash('error', 'รูปแบบอีเมลไม่ถูกต้อง'); redirect('profile.php'); }
+        $pdo->prepare('UPDATE users SET full_name = ?, email = ?, phone = ? WHERE id = ?')->execute([$name, $email ?: null, mb_substr(post('phone'), 0, 20) ?: null, uid()]);
+        log_activity(uid(), 'profile_update', 'แก้ไขข้อมูลส่วนตัว');
+        flash('success', 'บันทึกข้อมูลส่วนตัวแล้ว');
+        redirect('profile.php');
+    }
 
-// Get my assets count
-$stmt = $pdo->prepare("SELECT COUNT(*) FROM assets WHERE holder_id = ?");
-$stmt->execute([$currentUser['id']]);
-$myAssetCount = $stmt->fetchColumn();
+    if ($a === 'password') {
+        $cur = (string) ($_POST['current_password'] ?? '');
+        $new = (string) ($_POST['new_password'] ?? '');
+        $confirm = (string) ($_POST['confirm_password'] ?? '');
+        $err = null;
+        if (!password_verify($cur, $u['password'])) $err = 'รหัสผ่านปัจจุบันไม่ถูกต้อง';
+        elseif (strlen($new) < 8) $err = 'รหัสผ่านใหม่ต้องมีอย่างน้อย 8 ตัวอักษร';
+        elseif (!preg_match('/[A-Za-z]/', $new) || !preg_match('/\d/', $new)) $err = 'รหัสผ่านใหม่ต้องมีทั้งตัวอักษรและตัวเลข';
+        elseif ($new !== $confirm) $err = 'ยืนยันรหัสผ่านใหม่ไม่ตรงกัน';
+        elseif ($new === $cur) $err = 'รหัสผ่านใหม่ต้องไม่ซ้ำกับรหัสผ่านเดิม';
+        if ($err) {
+            flash('error', $err);
+            redirect('profile.php#password');
+        }
+        $pdo->prepare('UPDATE users SET password = ? WHERE id = ?')->execute([password_hash($new, PASSWORD_DEFAULT), uid()]);
+        session_regenerate_id(true);
+        log_activity(uid(), 'password_change', 'เปลี่ยนรหัสผ่าน');
+        flash('success', 'เปลี่ยนรหัสผ่านเรียบร้อย');
+        redirect('profile.php');
+    }
 
-// Get my transfer history
-$stmt = $pdo->prepare("SELECT COUNT(*) FROM transfer_requests WHERE from_user_id = ? OR to_user_id = ?");
-$stmt->execute([$currentUser['id'], $currentUser['id']]);
-$myTransferCount = $stmt->fetchColumn();
+    if ($a === 'telegram') {
+        $chat = preg_replace('/[^0-9\-]/', '', post('telegram_chat_id'));
+        $pdo->prepare('UPDATE users SET telegram_chat_id = ?, telegram_notify_service = ?, telegram_notify_transfer = ?, telegram_notify_committee = ? WHERE id = ?')
+            ->execute([$chat ?: null, post('n_service') ? 1 : 0, post('n_transfer') ? 1 : 0, post('n_committee') ? 1 : 0, uid()]);
+        flash('success', 'บันทึกการแจ้งเตือนแล้ว');
+        redirect('profile.php');
+    }
 
-// Get inspections assigned (directly or via inspection group)
-$stmt = $pdo->prepare("SELECT COUNT(*) FROM inspection_items WHERE assigned_to = ? OR group_id IN (SELECT group_id FROM inspection_group_members WHERE user_id = ?)");
-$stmt->execute([$currentUser['id'], $currentUser['id']]);
-$myInspectionCount = $stmt->fetchColumn();
+    if ($a === 'telegram_test') {
+        $r = telegram_send($u['telegram_chat_id'], "<b>✅ ทดสอบการแจ้งเตือน</b>\nสวัสดีคุณ " . tg($u['full_name']));
+        flash(!empty($r['ok']) ? 'success' : 'error', !empty($r['ok']) ? 'ส่งข้อความทดสอบแล้ว ตรวจสอบที่ Telegram ของคุณ' : 'ส่งไม่สำเร็จ: ' . ($r['error'] ?? ''));
+        redirect('profile.php');
+    }
+}
 
-$roleLabels = ['chairman' => 'ประธานกรรมการ', 'member' => 'กรรมการ', 'secretary' => 'เลขานุการ'];
+$committees = $pdo->prepare('SELECT o.*, cm.role FROM committee_members cm JOIN committee_orders o ON o.id = cm.order_id WHERE cm.user_id = ? ORDER BY o.fiscal_year DESC');
+$committees->execute([uid()]);
+$committees = $committees->fetchAll();
+$tgCfg = telegram_settings();
 
-include 'includes/header.php';
-include 'includes/sidebar.php';
+page_header('ข้อมูลส่วนตัว', '');
 ?>
-
-<div class="max-w-4xl mx-auto">
-
-    <!-- Profile Card -->
-    <div class="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden mb-6 animate-fade-in">
-        <div class="bg-gradient-to-r from-blue-900 to-blue-700 px-6 py-8 text-white text-center">
-            <div
-                class="w-24 h-24 bg-yellow-500 rounded-full mx-auto flex items-center justify-center text-blue-900 text-4xl font-extrabold shadow-lg mb-3">
-                <?= mb_substr($currentUser['full_name'], 0, 1, 'UTF-8') ?>
-            </div>
-            <h1 class="text-2xl font-extrabold">
-                <?= htmlspecialchars($currentUser['full_name']) ?>
-            </h1>
-            <p class="text-blue-200 mt-1">
-                <?= htmlspecialchars($currentUser['position'] ?? '') ?> |
-                <?= htmlspecialchars($currentUser['department'] ?? '') ?>
-            </p>
-            <span class="inline-block mt-2 bg-yellow-500 text-blue-900 text-xs font-bold px-4 py-1 rounded-full">
-                <?= getRoleLabel($currentUser['role']) ?>
-            </span>
+<div class="grid-2">
+    <form class="card" method="post">
+        <?= card_head('ข้อมูลส่วนตัว') ?>
+        <?= csrf_field() ?><input type="hidden" name="action" value="profile">
+        <dl class="dl" style="margin-bottom:14px">
+            <dt>ชื่อผู้ใช้</dt><dd><?= e($u['username']) ?></dd>
+            <dt>สิทธิ์</dt><dd><?= e(role_label($u['role'])) ?></dd>
+            <dt>ห้อง/แผนก</dt><dd><?= e($u['department'] ?: '-') ?></dd>
+            <dt>ตำแหน่ง</dt><dd><?= e(trim($u['position'] . ' ' . $u['position_level']) ?: '-') ?></dd>
+        </dl>
+        <div class="form-grid">
+            <label class="full">ชื่อ-สกุล <span class="req">*</span><input name="full_name" value="<?= e($u['full_name']) ?>" required maxlength="150"></label>
+            <label>อีเมล<input type="email" name="email" value="<?= e($u['email']) ?>" maxlength="100"></label>
+            <label>โทรศัพท์<input name="phone" value="<?= e($u['phone']) ?>" maxlength="20"></label>
         </div>
+        <p class="hint">ห้อง/แผนก ตำแหน่ง และสิทธิ์ แก้ไขได้โดยผู้ดูแลระบบ</p>
+        <div class="form-actions"><button class="btn btn-primary" type="submit"><?= icon('check') ?> บันทึก</button></div>
+    </form>
 
-        <div class="grid grid-cols-3 divide-x divide-gray-100">
-            <div class="p-4 text-center">
-                <p class="text-2xl font-extrabold text-blue-900">
-                    <?= $myAssetCount ?>
-                </p>
-                <p class="text-xs text-gray-500">ครุภัณฑ์ถือครอง</p>
-            </div>
-            <div class="p-4 text-center">
-                <p class="text-2xl font-extrabold text-yellow-600">
-                    <?= $myTransferCount ?>
-                </p>
-                <p class="text-xs text-gray-500">การโอนย้าย</p>
-            </div>
-            <div class="p-4 text-center">
-                <p class="text-2xl font-extrabold text-green-600">
-                    <?= $myInspectionCount ?>
-                </p>
-                <p class="text-xs text-gray-500">ตรวจสอบ</p>
-            </div>
+    <form class="card" method="post" id="password" autocomplete="off">
+        <?= card_head('เปลี่ยนรหัสผ่าน') ?>
+        <?= csrf_field() ?><input type="hidden" name="action" value="password">
+        <div class="form-grid">
+            <label class="full pw-wrap">รหัสผ่านปัจจุบัน<input type="password" name="current_password" required autocomplete="current-password"><button type="button" class="pw-toggle" aria-label="แสดงรหัสผ่าน"><?= icon('eye') ?></button></label>
+            <label class="full pw-wrap">รหัสผ่านใหม่<input type="password" name="new_password" required minlength="8" autocomplete="new-password"><button type="button" class="pw-toggle" aria-label="แสดงรหัสผ่าน"><?= icon('eye') ?></button></label>
+            <label class="full pw-wrap">ยืนยันรหัสผ่านใหม่<input type="password" name="confirm_password" required minlength="8" autocomplete="new-password"><button type="button" class="pw-toggle" aria-label="แสดงรหัสผ่าน"><?= icon('eye') ?></button></label>
         </div>
-    </div>
+        <p class="hint">อย่างน้อย 8 ตัวอักษร มีทั้งตัวอักษรและตัวเลข</p>
+        <div class="form-actions"><button class="btn btn-primary" type="submit"><?= icon('key') ?> เปลี่ยนรหัสผ่าน</button></div>
+    </form>
+</div>
 
-    <!-- Info -->
-    <div class="bg-white rounded-xl shadow-sm border border-gray-100 p-6 mb-6 animate-fade-in"
-        style="animation-delay:0.1s">
-        <h3 class="font-bold text-gray-800 mb-4 flex items-center gap-2">
-            <i class="fas fa-id-card text-blue-900"></i> ข้อมูลส่วนตัว
-        </h3>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
-            <div class="bg-gray-50 rounded-lg p-3">
-                <label class="text-gray-500 text-xs">ชื่อผู้ใช้</label>
-                <p class="font-semibold text-gray-800">
-                    <?= htmlspecialchars($currentUser['username']) ?>
-                </p>
-            </div>
-            <div class="bg-gray-50 rounded-lg p-3">
-                <label class="text-gray-500 text-xs">อีเมล</label>
-                <p class="font-semibold text-gray-800">
-                    <?= htmlspecialchars($currentUser['email'] ?? '-') ?>
-                </p>
-            </div>
-            <div class="bg-gray-50 rounded-lg p-3">
-                <label class="text-gray-500 text-xs">โทรศัพท์</label>
-                <p class="font-semibold text-gray-800">
-                    <?= htmlspecialchars($currentUser['phone'] ?? '-') ?>
-                </p>
-            </div>
-            <div class="bg-gray-50 rounded-lg p-3">
-                <label class="text-gray-500 text-xs">แผนก</label>
-                <p class="font-semibold text-gray-800">
-                    <?= htmlspecialchars($currentUser['department'] ?? '-') ?>
-                </p>
-            </div>
-        </div>
-        <div class="mt-4">
-            <button onclick="editProfile()"
-                class="btn-press bg-blue-900 text-white px-5 py-2.5 rounded-lg font-semibold text-sm hover:bg-blue-800 border-b-3 border-yellow-700">
-                <i class="fas fa-edit"></i> แก้ไขข้อมูล
-            </button>
-            <button onclick="changePassword()"
-                class="btn-press bg-gray-600 text-white px-5 py-2.5 rounded-lg font-semibold text-sm hover:bg-gray-700 ml-2">
-                <i class="fas fa-key"></i> เปลี่ยนรหัสผ่าน
-            </button>
-        </div>
-    </div>
-
-    <!-- Committee History Tab -->
-    <div class="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden animate-fade-in"
-        style="animation-delay:0.2s">
-        <div class="bg-blue-900 text-white px-5 py-3 flex items-center gap-2">
-            <i class="fas fa-scroll text-yellow-400"></i>
-            <h3 class="font-bold text-sm">ประวัติคณะกรรมการ</h3>
-        </div>
-
-        <?php if (empty($committeeHistory)): ?>
-            <div class="p-8 text-center text-gray-400">
-                <i class="fas fa-users text-4xl mb-3"></i>
-                <p class="text-sm">ยังไม่มีประวัติการแต่งตั้งเป็นคณะกรรมการ</p>
-            </div>
+<div class="grid-2" style="margin-top:16px">
+    <div class="card">
+        <?= card_head('แจ้งเตือนผ่าน Telegram') ?>
+        <?php if (!$tgCfg['enabled']): ?>
+            <div class="empty">ผู้ดูแลระบบยังไม่ได้เปิดใช้งาน Telegram</div>
         <?php else: ?>
-            <div class="overflow-x-auto">
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th>#</th>
-                            <th>ปีงบประมาณ</th>
-                            <th>เลขที่คำสั่ง</th>
-                            <th>วันที่คำสั่ง</th>
-                            <th>ตำแหน่ง</th>
-                            <th class="text-center">คำสั่ง</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <?php foreach ($committeeHistory as $i => $ch): ?>
-                            <tr>
-                                <td class="text-gray-400">
-                                    <?= $i + 1 ?>
-                                </td>
-                                <td class="font-semibold">
-                                    <?= $ch['fiscal_year'] ?>
-                                </td>
-                                <td>
-                                    <?= htmlspecialchars($ch['order_number'] ?? '-') ?>
-                                </td>
-                                <td class="text-sm">
-                                    <?= formatThaiDate($ch['order_date']) ?>
-                                </td>
-                                <td>
-                                    <span
-                                        class="badge <?= $ch['role'] === 'chairman' ? 'bg-yellow-100 text-yellow-800' : 'bg-blue-100 text-blue-800' ?>">
-                                        <?= $roleLabels[$ch['role']] ?? $ch['role'] ?>
-                                    </span>
-                                </td>
-                                <td class="text-center">
-                                    <?php if ($ch['pdf_file']): ?>
-                                        <button
-                                            onclick="previewPDF('<?= addslashes($ch['pdf_file']) ?>', '<?= $ch['fiscal_year'] ?>')"
-                                            class="btn-press px-4 py-1.5 bg-yellow-600 text-white rounded-lg text-xs font-semibold hover:bg-yellow-700 transition">
-                                            <i class="fas fa-file-pdf"></i> ดูคำสั่ง
-                                        </button>
-                                    <?php else: ?>
-                                        <span class="text-gray-400 text-sm">-</span>
-                                    <?php endif; ?>
-                                </td>
-                            </tr>
-                        <?php endforeach; ?>
-                    </tbody>
-                </table>
+        <form method="post">
+            <?= csrf_field() ?><input type="hidden" name="action" value="telegram">
+            <ol class="small" style="margin-top:0;padding-left:18px">
+                <li>เปิด Telegram ค้นหาบอท <b>@<?= e($tgCfg['username'] ?: '-') ?></b> แล้วกด Start</li>
+                <li>ค้นหาบอท <b>@userinfobot</b> เพื่อดู Chat ID ของคุณ (ตัวเลข)</li>
+                <li>นำ Chat ID มากรอกด้านล่าง แล้วกดบันทึก</li>
+            </ol>
+            <label>Chat ID<input name="telegram_chat_id" value="<?= e($u['telegram_chat_id']) ?>" maxlength="64" inputmode="numeric"></label>
+            <div style="margin-top:10px">
+                <label class="check"><input type="checkbox" name="n_service" value="1" <?= (int) $u['telegram_notify_service'] ? 'checked' : '' ?>> สถานะแจ้งซ่อม / ขอซื้อ</label>
+                <label class="check"><input type="checkbox" name="n_transfer" value="1" <?= (int) $u['telegram_notify_transfer'] ? 'checked' : '' ?>> การโอนย้ายครุภัณฑ์</label>
+                <label class="check"><input type="checkbox" name="n_committee" value="1" <?= (int) $u['telegram_notify_committee'] ? 'checked' : '' ?>> คณะกรรมการ / การตรวจสอบประจำปี</label>
             </div>
+            <div class="form-actions"><button class="btn btn-primary" type="submit"><?= icon('check') ?> บันทึก</button></div>
+        </form>
+        <?php if ($u['telegram_chat_id']): ?>
+        <form method="post" style="margin-top:8px"><?= csrf_field() ?><input type="hidden" name="action" value="telegram_test"><button class="btn btn-sm" type="submit"><?= icon('send') ?> ส่งข้อความทดสอบ</button></form>
+        <?php endif; ?>
+        <?php endif; ?>
+    </div>
+
+    <div class="card">
+        <?= card_head('ประวัติการเป็นคณะกรรมการ') ?>
+        <?php if (!$committees): ?><div class="empty">ยังไม่มีประวัติ</div><?php else: ?>
+        <div class="table-wrap"><table><tbody>
+            <?php foreach ($committees as $c): ?>
+                <tr><td>ปีงบ <?= e($c['fiscal_year']) ?><span class="sub"><?= $c['order_number'] ? 'คำสั่งที่ ' . e($c['order_number']) : '' ?></span></td>
+                    <td><?= e(committee_roles()[$c['role']] ?? $c['role']) ?></td>
+                    <td class="actions"><?php if ($c['pdf_file']): ?><a class="btn btn-sm" href="<?= e(file_url($c['pdf_file'])) ?>" target="_blank" rel="noopener"><?= icon('file') ?> คำสั่ง</a><?php endif; ?></td></tr>
+            <?php endforeach; ?>
+        </tbody></table></div>
         <?php endif; ?>
     </div>
 </div>
-
-<script>
-    function previewPDF(filePath, year) {
-        Swal.fire({
-            title: `<strong><i class="fas fa-file-pdf text-red-600"></i> คำสั่งแต่งตั้งคณะกรรมการ ปี ${year}</strong>`,
-            html: `<iframe src="${filePath}" width="100%" height="500px" style="border:none; border-radius:8px;"></iframe>`,
-            showCloseButton: true,
-            focusConfirm: false,
-            confirmButtonText: 'ปิดหน้าต่าง',
-            confirmButtonColor: '#1e3a8a',
-            width: '800px'
-        });
-    }
-
-    function editProfile() {
-        const user = <?= json_encode($currentUser) ?>;
-        SwalThemed.fire({
-            title: '<i class="fas fa-edit text-blue-900"></i> แก้ไขข้อมูล',
-            html: `
-            <div class="text-left space-y-3">
-                <div>
-                    <label class="block text-xs font-semibold text-gray-600 mb-1">ชื่อ-สกุล</label>
-                    <input id="ep_name" value="${user.full_name}" class="w-full border-2 border-gray-200 rounded-lg px-3 py-2 text-sm focus:border-blue-900 focus:outline-none">
-                </div>
-                <div>
-                    <label class="block text-xs font-semibold text-gray-600 mb-1">อีเมล</label>
-                    <input id="ep_email" value="${user.email || ''}" type="email" class="w-full border-2 border-gray-200 rounded-lg px-3 py-2 text-sm focus:border-blue-900 focus:outline-none">
-                </div>
-                <div>
-                    <label class="block text-xs font-semibold text-gray-600 mb-1">โทรศัพท์</label>
-                    <input id="ep_phone" value="${user.phone || ''}" class="w-full border-2 border-gray-200 rounded-lg px-3 py-2 text-sm focus:border-blue-900 focus:outline-none">
-                </div>
-            </div>
-        `,
-            showCancelButton: true,
-            confirmButtonText: '<i class="fas fa-save"></i> บันทึก',
-            cancelButtonText: 'ยกเลิก',
-            preConfirm: () => ({
-                full_name: document.getElementById('ep_name').value,
-                email: document.getElementById('ep_email').value,
-                phone: document.getElementById('ep_phone').value
-            })
-        }).then(r => {
-            if (r.isConfirmed) {
-                showLoading();
-                fetch('api/users.php', {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ action: 'update_profile', ...r.value })
-                }).then(r => r.json()).then(d => {
-                    if (d.success) SwalThemed.fire({ icon: 'success', title: 'บันทึกเรียบร้อย!', timer: 1500, showConfirmButton: false }).then(() => location.reload());
-                    else SwalThemed.fire({ icon: 'error', title: 'ผิดพลาด', text: d.message });
-                });
-            }
-        });
-    }
-
-    window.togglePassword = function (id, btn) {
-        const input = document.getElementById(id);
-        const icon = btn.querySelector('i');
-        if (input.type === 'password') {
-            input.type = 'text';
-            icon.classList.remove('fa-eye');
-            icon.classList.add('fa-eye-slash');
-        } else {
-            input.type = 'password';
-            icon.classList.remove('fa-eye-slash');
-            icon.classList.add('fa-eye');
-        }
-    }
-
-    function changePassword() {
-        SwalThemed.fire({
-            title: '<i class="fas fa-key text-yellow-600"></i> เปลี่ยนรหัสผ่าน',
-            html: `
-            <div class="text-left space-y-3">
-                <div>
-                    <label class="block text-xs font-semibold text-gray-600 mb-1">รหัสผ่านปัจจุบัน</label>
-                    <div class="relative">
-                        <input id="cp_old" type="password" class="w-full border-2 border-gray-200 rounded-lg px-3 py-2 text-sm focus:border-blue-900 focus:outline-none pr-10">
-                        <button type="button" onclick="window.togglePassword('cp_old', this)" class="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-blue-900 focus:outline-none">
-                            <i class="fas fa-eye"></i>
-                        </button>
-                    </div>
-                </div>
-                <div>
-                    <label class="block text-xs font-semibold text-gray-600 mb-1">รหัสผ่านใหม่</label>
-                    <div class="relative">
-                        <input id="cp_new" type="password" class="w-full border-2 border-gray-200 rounded-lg px-3 py-2 text-sm focus:border-blue-900 focus:outline-none pr-10">
-                        <button type="button" onclick="window.togglePassword('cp_new', this)" class="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-blue-900 focus:outline-none">
-                            <i class="fas fa-eye"></i>
-                        </button>
-                    </div>
-                </div>
-                <div>
-                    <label class="block text-xs font-semibold text-gray-600 mb-1">ยืนยันรหัสผ่านใหม่</label>
-                    <div class="relative">
-                        <input id="cp_confirm" type="password" class="w-full border-2 border-gray-200 rounded-lg px-3 py-2 text-sm focus:border-blue-900 focus:outline-none pr-10">
-                        <button type="button" onclick="window.togglePassword('cp_confirm', this)" class="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-blue-900 focus:outline-none">
-                            <i class="fas fa-eye"></i>
-                        </button>
-                    </div>
-                </div>
-            </div>
-        `,
-            showCancelButton: true,
-            confirmButtonText: '<i class="fas fa-save"></i> เปลี่ยน',
-            cancelButtonText: 'ยกเลิก',
-            preConfirm: () => {
-                const o = document.getElementById('cp_old').value;
-                const n = document.getElementById('cp_new').value;
-                const c = document.getElementById('cp_confirm').value;
-                if (!o || !n) { Swal.showValidationMessage('กรุณากรอกข้อมูลให้ครบ'); return false; }
-                if (n !== c) { Swal.showValidationMessage('รหัสผ่านใหม่ไม่ตรงกัน'); return false; }
-                if (n.length < 6) { Swal.showValidationMessage('รหัสผ่านต้องมีอย่างน้อย 6 ตัวอักษร'); return false; }
-                return { old_password: o, new_password: n };
-            }
-        }).then(r => {
-            if (r.isConfirmed) {
-                showLoading();
-                fetch('api/users.php', {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ action: 'change_password', ...r.value })
-                }).then(r => r.json()).then(d => {
-                    if (d.success) SwalThemed.fire({ icon: 'success', title: 'เปลี่ยนรหัสผ่านสำเร็จ!', timer: 2000, showConfirmButton: false });
-                    else SwalThemed.fire({ icon: 'error', title: 'ผิดพลาด', text: d.message });
-                });
-            }
-        });
-    }
-</script>
-
-<?php include 'includes/footer.php'; ?>
+<?php page_footer();
