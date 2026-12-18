@@ -97,7 +97,7 @@ cd parcel2
 
 repo นี้มี `vercel.json` และ `api/index.php` (front controller, runtime `vercel-php`) พร้อมใช้งาน
 
-1. ที่ Vercel › Project › Settings › Environment Variables ต้องมี `DATABASE_URL` (หรือ `POSTGRES_URL`) = Connection string ของ Neon (ถ้าเชื่อม Neon Integration ไว้ จะมีให้อัตโนมัติ) — ถ้าไม่มี ระบบจะพยายามต่อ MySQL และขึ้นหน้า "เชื่อมต่อฐานข้อมูลไม่ได้ (MySQL)"
+1. ที่ Vercel › Project › Settings › Environment Variables ต้องมี `DATABASE_URL` (รองรับ `POSTGRES_URL`, ชื่อที่มี prefix เช่น `STORAGE_DATABASE_URL`, ตัวแปร `PGHOST/PGUSER/PGPASSWORD/PGDATABASE` หรือ `DB_CONNECTION=pgsql` + `DB_HOST/DB_NAME/DB_USER/DB_PASS` แบบระบบเดิม) = Connection string ของ Neon (ถ้าเชื่อม Neon Integration ไว้ จะมีให้อัตโนมัติ) — ถ้าไม่มี ระบบจะพยายามต่อ MySQL และขึ้นหน้า "เชื่อมต่อฐานข้อมูลไม่ได้ (MySQL)"
 2. Deploy — เมื่อรันบน Vercel ระบบจะ
    - ใช้ Neon อัตโนมัติ (`DB_DRIVER=pgsql` เมื่อพบ `DATABASE_URL`) และสร้างตารางให้ถ้ายังไม่มี
    - เก็บ session ในตาราง `app_sessions` (เพราะแต่ละคำขออาจรันคนละเครื่อง)

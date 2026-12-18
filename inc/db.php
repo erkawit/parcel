@@ -12,9 +12,9 @@ function db_driver()
     static $d = null;
     if ($d === null) {
         // ลำดับ: env DB_DRIVER → ค่า driver ใน config → อัตโนมัติ (มี DATABASE_URL/POSTGRES_URL หรือ url ของ Neon = pgsql, ไม่มี = mysql)
-        $d = (string) (env_val('DB_DRIVER') ?: ($GLOBALS['config']['driver'] ?? ''));
+        $d = (string) (env_val('DB_DRIVER') ?: env_val('DB_CONNECTION') ?: ($GLOBALS['config']['driver'] ?? ''));
         if ($d === '' || $d === 'auto') {
-            $d = (pg_url() !== '' || !empty($GLOBALS['config']['pgsql']['host'])) ? 'pgsql' : 'mysql';
+            $d = (pg_url() !== '' || !empty($GLOBALS['config']['pgsql']['host']) || env_val('PGHOST')) ? 'pgsql' : 'mysql';
         }
     }
     return in_array($d, ['pgsql', 'postgres', 'neon'], true) ? 'pgsql' : 'mysql';
@@ -23,7 +23,33 @@ function db_driver()
 /** Connection string ของ Neon จาก env หรือ config */
 function pg_url()
 {
-    return (string) (env_val('DATABASE_URL') ?: env_val('POSTGRES_URL') ?: ($GLOBALS['config']['pgsql']['url'] ?? ''));
+    static $url = null;
+    if ($url !== null) return $url;
+    $isPg = function ($v) { return is_string($v) && preg_match('#^postgres(ql)?://#i', $v); };
+    foreach (['DATABASE_URL', 'POSTGRES_URL', 'NEON_DATABASE_URL', 'DATABASE_URL_UNPOOLED', 'POSTGRES_URL_NON_POOLING', 'POSTGRES_PRISMA_URL'] as $k) {
+        if ($isPg(env_val($k))) return $url = env_val($k);
+    }
+    // Vercel Storage อาจตั้งชื่อแบบมี prefix เช่น STORAGE_DATABASE_URL, PARCEL_POSTGRES_URL
+    foreach (env_db_names() as $k) {
+        if (preg_match('/(DATABASE_URL|POSTGRES_URL)$/i', $k) && $isPg(env_val($k))) return $url = env_val($k);
+    }
+    return $url = (string) ($GLOBALS['config']['pgsql']['url'] ?? '');
+}
+
+/** ค่าการเชื่อมต่อจากตัวแปรแยก (DB_HOST/DB_NAME/... แบบระบบเดิม หรือ PGHOST/PGUSER/... ของ Neon) */
+function db_env_overrides($driver)
+{
+    $o = [];
+    $map = $driver === 'pgsql'
+        ? ['host' => ['PGHOST', 'DB_HOST'], 'port' => ['PGPORT', 'DB_PORT'], 'name' => ['PGDATABASE', 'DB_NAME'], 'user' => ['PGUSER', 'DB_USER'], 'pass' => ['PGPASSWORD', 'DB_PASS'], 'sslmode' => ['PGSSLMODE', 'DB_SSLMODE']]
+        : ['host' => ['DB_HOST'], 'port' => ['DB_PORT'], 'name' => ['DB_NAME'], 'user' => ['DB_USER'], 'pass' => ['DB_PASS']];
+    foreach ($map as $field => $keys) {
+        foreach ($keys as $k) {
+            $v = env_val($k);
+            if ($v !== null) { $o[$field] = $v; break; }
+        }
+    }
+    return $o;
 }
 
 function is_pg()
@@ -119,7 +145,7 @@ function db()
     if ($pdo) return $pdo;
     $cfg = $GLOBALS['config'];
     try {
-        $pdo = db_connect(db_driver(), is_pg() ? ($cfg['pgsql'] ?? []) : $cfg['db']);
+        $pdo = db_connect(db_driver(), array_merge(is_pg() ? ($cfg['pgsql'] ?? []) : $cfg['db'], db_env_overrides(db_driver())));
     } catch (Throwable $e) {
         error_log('[parcel2] DB connect failed: ' . $e->getMessage());
         http_response_code(503);
@@ -127,6 +153,8 @@ function db()
             $hint = is_pg()
                 ? 'เชื่อมต่อ Neon ไม่สำเร็จ กรุณาตรวจสอบค่า <code>DATABASE_URL</code> ใน Vercel › Settings › Environment Variables แล้ว Redeploy'
                 : 'ไม่พบค่า <code>DATABASE_URL</code> บน Vercel กรุณาตั้งค่า Connection string ของ Neon ใน Vercel › Settings › Environment Variables แล้ว Redeploy';
+            $names = env_db_names();
+            $hint .= '<br><small style="color:#64748b">ตัวแปรที่เกี่ยวกับฐานข้อมูลที่ระบบมองเห็น: ' . ($names ? e(implode(', ', $names)) : 'ไม่มีเลย') . '</small>';
         } else {
             $hint = is_pg()
                 ? 'กรุณาตรวจสอบค่า Neon (<code>DATABASE_URL</code> หรือ pgsql url ใน <code>config.local.php</code>) การเชื่อมต่ออินเทอร์เน็ต และว่า PHP เปิด extension <code>pdo_pgsql</code> แล้ว'

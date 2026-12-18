@@ -11,6 +11,20 @@ function env_val($key, $default = null)
 }
 }
 
+/** ชื่อตัวแปร environment ทั้งหมดที่เกี่ยวกับฐานข้อมูล (ชื่อเท่านั้น ไม่มีค่า) */
+if (!function_exists('env_db_names')) {
+function env_db_names()
+{
+    $all = array_merge(array_keys($_SERVER), array_keys($_ENV), array_keys((array) @getenv()));
+    $out = [];
+    foreach (array_unique($all) as $k) {
+        if (is_string($k) && preg_match('/(DATABASE|POSTGRES|NEON|^PG[A-Z]|^DB_)/i', $k)) $out[] = $k;
+    }
+    sort($out);
+    return $out;
+}
+}
+
 /** โหลดไฟล์ .env / .env.local (ถ้ามี) — ไฟล์เหล่านี้ไม่ถูกนำขึ้น git และถูกปิดไม่ให้เปิดผ่านเว็บ */
 foreach ([APP_ROOT . '/.env', APP_ROOT . '/.env.local'] as $envFile) {
     if (!is_file($envFile)) continue;
